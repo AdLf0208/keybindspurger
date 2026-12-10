@@ -1,0 +1,353 @@
+# keybindspurger — notes (slice 0.1.0)
+
+**Class client-ui, tier client** (from `ports/ledger.csv`, which wins over prose).
+Approach from `horizon/docs/modpacks.md` §*Classes/Tiers*: client tier is the
+client interfaces (`keys`, `ui`, `render`); the artefact is a client-only mod with
+no block, item, model, recipe, loot or tag data, so the shape is native Rust with
+the jar's three locale files carried verbatim, not a content carry.
+
+**Licence MIT, rank 0**, read from the jar's own `META-INF/neoforge.mods.toml`
+(`license = "MIT"`, `authors = "ZedDevStuff"`, version `1.4.0`). MIT covers the
+three locale files (934 bytes), which are carried byte-for-byte. Publishing
+still needs the maintainer's approval (ARCHITECTURE §8); upstream
+`horizon-rust/horizon-mods` answers HTTP 404 at this wave, so this slice is
+verified-but-held and makes no registry/PR API call. The source repo recorded in
+`ports/_shared/source-map/atm10-sources.csv` is
+`ZedDevStuff/KeybindsPurger`; no clone was needed — the family inventory below
+is from the cached jar itself. Gates: `precheck-mod.py` exit 0
+(`licence=MIT rank=0`, `DISPATCHABLE`), `dispatch-gate.py` exit 0
+(`not on main: a first publication`).
+
+Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## 1. The artefact's family inventory (jar, not name)
+
+`ports/_shared/licence-cache/KeybindsPurger-1.4.0-neoforge-1.21.1.jar`: **27
+entries, 60,837 uncompressed bytes**. Classes under
+`dev/zeddevstuff/keybindspurger/{common,mixin,neoforge}/`, four client mixins,
+`keybindspurger.mixins.json`, an access transformer and access widener, three
+locale files, `icon.png` and `META-INF/neoforge.mods.toml`. No `data/`,
+blockstates, models, textures, recipes, loot tables or tags.
+
+| family (jar evidence) | resolution in 0.1.0 |
+|---|---|
+| four Controls buttons, `en_us.json`: purge category / purge all / purge non-vanilla / reset category | **tested**: four real widgets with the jar's four texts; `ctl ui` reads labels back; the purge-all button changes the parsed readout |
+| `KeyBindsScreenMixin` / `CCKeyBindsScreenMixin` add the global buttons | **adapted**: a mod-owned screen opened by a registered K mapping, because the pin has no surface for patching a vanilla screen; `/keybindspurger open` also opens it |
+| `KeyBindsListCategoryEntryMixin` / `CC…EntryMixin` add the per-category buttons | **adapted**: one `category` command selects the category the two category buttons act on; the four category words are `movement`, `gameplay`, `inventory`, `misc` |
+| `Utils` / `MixinManager` set `KeyMapping.setKeyCode(NONE)` and restore defaults | **closest supported API**: `key_mapping_pre` cancels the physical press of a purged mapping; the semantic difference is below |
+| `Constants`, access widener on `KeyBindsScreen.keyBindsList` and `KeyEntry.key` | `not ported`: no mod-facing access-widener/mixin surface at this pin (same finding as `keybindbundles`) |
+| three locale files (`en_us`, `fr_fr`, `zh_cn`) | **tested**: carried verbatim, byte counts 289 / 339 / 306; the four English texts are the widget labels |
+
+## 2. The client-oracle gate (passed, with grep evidence)
+
+Both halves are callable at the pin; the commands and their measured answers:
+
+**Keybind hooks** (`ports/_shared/sdk/0a875da/surface.json`):
+
+```
+$ grep -o '"hook:\(input_key\|key_mapping_pre\|interaction_key_mapping_triggered\)"' surface.json
+"hook:input_key"
+"hook:key_mapping_pre"
+"hook:interaction_key_mapping_triggered"
+$ grep -o '"method:Hooks::key_mapping_pre"' surface.json
+"method:Hooks::key_mapping_pre"
+$ grep -o '"trait:KeyMappingsRegistrar"' surface.json
+"trait:KeyMappingsRegistrar"
+```
+
+**Fail-capable client readback** (same catalog + the pin's `horizon-ctl`):
+
+```
+$ grep -o '"handle:client::widgets::\(Widgets::add_button\|Widgets::draw\|Button::new\)"' surface.json
+"handle:client::widgets::Widgets::add_button"
+"handle:client::widgets::Widgets::draw"
+"handle:client::widgets::Button::new"
+$ grep -o '"method:prelude::ClientInputClientHost::\(mapping\|is_down\)"' surface.json
+"method:prelude::ClientInputClientHost::mapping"
+"method:prelude::ClientInputClientHost::is_down"
+ctl: screen | ui (id, kind, label, bounds, value) | input-log --origin game | state (.player.position) | messages
+```
+
+`ports/keybindbundles/notes.md` §2 proved this same path at this exact pin.
+The in-game assertions below use the parsed `ctl ui` labels, the parsed
+`/keybindspurger status` reply, and a movement differential from `ctl state`.
+
+**API gap (stated, not faked):** the pin has no key-code write. A grep over
+`surface.json` for `unset|reset|set_key|keycode|set_mapping` finds no mapping
+write (only `set_mapping_down`, which changes held state, and `click_mapping`,
+which dispatches an action). The jar's `setKeyCode(NONE)` is therefore expressed
+as cancellable suppression: the key no longer acts for the session, but Controls
+still lists the binding and the suppression is not persisted. This is the
+closest supported API, not a reproduction of the write.
+
+**Measured at the pin:** `key_mapping_pre` is declared in the catalog and the
+mod implements it, but a real `ctl key space down` in a fresh world produced a
+jump with `seen=0 last=-` in the parsed readout — the control-socket key route
+did not dispatch that hook on the nightly game build. The fail-capable in-game
+proof therefore uses the other cancellable key surface at the pin,
+`interaction_key_mapping_triggered` (`hook:`/`method:` both in `surface.json`,
+wired to `native_interaction_key`), which an agent-driven `ctl break` goes
+through. `key_mapping_pre` stays implemented for a window key press; no claim
+about it rests on the control socket.
+
+## 3. TDD evidence
+
+Red (`ports/_shared/evidence/keybindspurger/sdk-test-red.log`), before any rule
+was implemented — 18 `E0599` errors, e.g.:
+
+```
+error[E0599]: no function or associated item named `new` found for struct `runtime::Purge` in the current scope
+error[E0599]: no variant or associated item named `of` found for enum `runtime::Category` in the current scope
+error[E0599]: no variant or associated item named `parse` found for enum `runtime::Action` in the current scope
+error: could not compile `keybindspurger` (lib test) due to 18 previous errors
+TEST_EXIT:101
+```
+
+Green (`sdk-test.log`): `test result: ok. 16 passed; 0 failed`, `TEST_EXIT:0`.
+Clippy/fmt (`sdk-clippy.log`): `cargo fmt --check` clean,
+`cargo clippy --all-targets -- -D warnings` `CLIPPY_EXIT:0`, zero warnings.
+
+Every cargo step ran through `ports/tools/build-slot.sh` with
+`CARGO_INCREMENTAL=0`, forwarded to `AdLf-PC` — no `BUILD_LOCAL=1`, no bare
+cargo build, no `--target-dir`.
+
+## 4. Upstream differences / deviations (not defects)
+
+1. **Screen.** The jar patches vanilla's Controls screen; the pin has no
+   mod-facing mixin/access-widener surface. A mod-owned screen with the same
+   four button texts, opened by K, is the supported equivalent.
+2. **Unset.** No key-code write exists; `key_mapping_pre` and
+   `interaction_key_mapping_triggered` cancel a purged mapping's press/action
+   for the session. The Controls UI still shows the binding. The in-game proof
+   uses the interaction hook because the control-socket key route did not fire
+   `key_mapping_pre` (measured above).
+3. **Category selection.** The jar has one button on each category row; the
+   port selects the category through `/keybindspurger category <name>`.
+4. **Non-vanilla enumeration.** The pin exposes only nine vanilla mappings via
+   `ClientHost::mapping`; mod-owned names are classified as `misc`. The rule
+   "not one of the nine" is applied to whatever mapping the hook reports.
+
+No upstream *defect* was found: the jar's four buttons, texts and access
+widener are internally consistent at this version.
+
+## 5. Coverage (parity rule)
+
+| family | proof |
+|---|---|
+| four button texts | unit test `the_four_button_texts_come_from_the_jar`; in game `ctl ui` finds exactly one widget for each of the four `en_us` strings |
+| purge all | unit tests; widget click → parsed `all=1 actions=1`; a real `ctl break` breaks the dirt before, leaves it in place after |
+| purge category | unit test; `/keybindspurger category gameplay` + `purge-category gameplay` → `purged=gameplay`; the attack is dropped again |
+| reset category | unit test; `/keybindspurger reset-category gameplay` → `exempt=gameplay`; the attack breaks the block again |
+| purge non-vanilla | unit test; `/keybindspurger non-vanilla` → `nonvanilla=1`; a vanilla `key.attack` still breaks the block |
+| key hook / seen/blocked counts | pure `observe` rules; parsed `last=key.attack`, `seen`, `blocked` in the status reply (`seen=1 blocked=0` before, `blocked>=1` after) |
+| registered K mapping | in game `ctl key k tap` → `screen: mod`; unmodded control K opens no screen |
+| three locale files | carried verbatim, byte counts above |
+
+## 6. Gaps
+
+- `blocked(no-mapping-write)`: the pin cannot write a key code or persist a
+  config; suppression is session-scoped.
+- `not ported`: vanilla-screen mixins, per-category row buttons, the five
+  access-widener fields, icon packaging.
+- **Measured gap:** `key_mapping_pre` is implemented but was not dispatched by
+  `ctl key` on the nightly game in a fresh world; the interaction hook is the
+  proven cancellable route. A later pin that wires the former can replace the
+  fallback and re-run the ladder and differential.
+
+## 7. Publishing
+
+First publication, `Add keybindspurger 0.1.0`, **held**: upstream answers HTTP
+404, so no registry or PR API call is made. The package and evidence are the
+deliverable; `ports/ledger.csv` and the registry entry are the orchestrator's.
+
+## 8. Slice — persisted purge state (2026-12-09, SDK 11cd443)
+
+Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family.** The config half of the 0.1.1 gate: write the four purge rules and
+the selected category to the mod's own `config/keybindspurger/state.toml`
+through `Hooks::register_configs` + `ConfigFiles::write`, and restore them in
+`config_loading` / `config_reloading` on the next launch, so a purged mapping is
+still purged after a quit. This is what `## 8 Next slice` named, and it needs no
+gameplay hook the pin lacks.
+
+**Gap line it comes from:** §9 `blocked(no-controls-row-surface)` — the
+per-category Controls-row half stays blocked (re-measured unchanged, below),
+while the config half, already measured `available(ConfigFiles::write)`, is now
+implemented and proven.
+
+**Manifest diff** (`repin-port.sh keybindspurger --bump patch --apply`):
+
+```
+-version = "0.1.0"                                      ->  version = "0.1.1"
+-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"     ->  horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+ mixins  = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"    (unchanged)
+```
+`Cargo.toml` version raised to 0.1.1 to match; `.horizon/sdk` re-staged at
+`11cd443` and both retired-pin caches removed by the same tool.
+
+**What the pin actually offers (measured, `surface.json` at `11cd443`):**
+
+```
+trait:ConfigFiles          methods: delete, list, read, stat, write
+hook:register_configs      collect  -> &mut Vec<Config>
+hook:config_loading        listen   &ConfigFile { mod_id, file, text }
+hook:config_reloading      listen   &ConfigFile
+type:ConfigPath            ::new / ::owned_by / ::root
+```
+`ConfigFiles` is reached through `ConfigHost::config_files`; the three hooks are
+`side = "both"` and therefore receive `HostSide`, not `&mut dyn ClientHost`
+(the first compile error: `E0053` on all three, fixed by that signature).
+
+**Runtime rules (pure, `src/runtime.rs`).** `Purge::to_config` writes five keys
+(`all`, `purged`, `non_vanilla`, `exempt`, `category`); `Purge::from_config`
+reads them back, treats an empty/comment-only file as a fresh state, and
+returns `ConfigParseError::{Unrecognised, UnknownCategory}` rather than
+silently clearing the rules. The session counters `seen`/`blocked`/`actions`
+are deliberately **not** written: a restored count would invent presses, so
+`adopt_counters` keeps this session's values across a restore.
+
+**TDD evidence.** Red (`repin-11cd443/test-red.log`): 8 new tests fail,
+`not yet implemented`, while the 16 existing tests still pass —
+`test result: FAILED. 16 passed; 8 failed`, exit 101. Two of those failures were
+mine to fix and the tests caught them: an empty file was rejected instead of
+being a fresh state, and a token test asserted `purged = ["movement"]` where
+`purge-all` correctly leaves `purged` empty. Green (`test-green.log`):
+`test result: ok. 24 passed; 0 failed`, exit 0.
+
+**Gates.**
+
+| step | result | log |
+|---|---|---|
+| `cargo test --offline` | 24 passed, 0 failed, exit 0 | `test-green.log` |
+| `cargo clippy --all-targets -- -D warnings` | exit 0, zero warnings | `clippy.log` |
+| `cargo fmt --check` | exit 0 | `fmt.log` |
+| `cargo horizon-mod check keybindspurger.hmod` | exit 0, names `11cd443`, `native-1` | pasted below |
+| `cargo horizon-mod fits … --build 11cd443` | `11cd443  made for`, exit 0 | pasted below |
+| `check-e2e-logs.py keybindspurger --strict` | `logs=2 ok=2`, exit 0 | — |
+| `check-skills.py --notes ports/keybindspurger --strict` | PASS | — |
+
+```
+keybindspurger 0.1.1 (native-mod, format native-1/11cd4438f756aa5ed1fb90802dfde0cf7a9e38be/e59da909..., for 26.3)
+  18621 bytes, SHA-256 177dda15e74699676a61d9aae3d8c375712603d564a78e9e5db8c3ed3bcee44f, unsigned
+KeybindsPurger:
+11cd443  made for
+```
+
+Clippy earned its keep: it proved `persist` was written and never called — the
+state was loaded but never saved. The save now happens inside `press` and
+`apply`, i.e. as each rule changes, so a quit cannot lose it.
+
+**In-game proof (both legs under `--strict`).** Default
+(`repin-11cd443/e2e-default.log`): `PASS` + `EXIT:0`. The persistence leg
+prints the real file, quits, relaunches on **the same game folder**, and asserts:
+
+```
+config after the purge:   all = true / exempt = ["gameplay"] / category = "gameplay"
+status after the relaunch: 'all=1 purged=- nonvanilla=1 exempt=gameplay category=gameplay seen=0 blocked=0 actions=0 last=-'
+block after the restored-purge break: minecraft:air   (exempt gameplay outranks purge-all)
+```
+`seen=0 blocked=0` after the relaunch is the assertion that a restore does not
+import the previous session's counters.
+
+`SELFTEST=1` (`e2e-selftest.log`): `FAIL: SELFTEST: the purged attack correctly
+left the dirt in place` + `EXIT:1` — the inverted claim is asserted on the
+modded game, so the default leg's absence of that line is meaningful.
+
+**Two assertions of mine were wrong before the code was**, and the game caught
+both: a "fresh config" precondition ignored that the earlier legs already
+purged and saved, and a post-relaunch `key.attack` assertion ignored that the
+leg had exempted gameplay — the restored exempt set correctly outranks
+`purge-all`. The rule under test was right; the test was not.
+
+**Coverage additions (parity rule).**
+
+| family | proof |
+|---|---|
+| persisted rules across a relaunch | unit `purge_all_survives_a_round_trip`, `the_purged_and_exempt_categories_survive_a_round_trip`, `the_selected_category_and_the_non_vanilla_rule_survive_a_round_trip`; in game the config file is printed, the game quit and relaunched, and `all=1`/`exempt=gameplay` read back |
+| counters do not persist | unit `the_session_counters_are_not_restored`; in game `seen=0 blocked=0` after the relaunch |
+| corrupt/empty config | unit `an_empty_or_missing_config_text_is_a_fresh_purge`, `a_config_text_that_cannot_be_parsed_is_an_error_not_an_empty_state` |
+
+**Re-measured, still blocked.** The per-category Controls-row surface is
+unchanged at `11cd443`: a grep of `surface.json` for
+`KeyBindsList|KeyBindsScreen|CategoryEntry|ControlsScreen|key_binds_list`
+returns nothing, so those rows stay `blocked(no-controls-row-surface)`.
+
+### 8.1 Next slice (queued after this one)
+
+**Family:** the two per-category operations currently act on a category
+selected by command; the jar also lets a player purge a category from *inside*
+the port's own screen. Add the category selector to the mod-owned screen (a
+widget row of the four category words) so `purge-category` / `reset-category`
+are reachable without `/keybindspurger category`.
+
+**Exact gap line:** §6 `not ported: … per-category row buttons` — the vanilla
+row is `blocked(no-controls-row-surface)`, but the port's **own** screen has
+`Widgets`, so the selection belongs there.
+
+**Concrete `ctl` assertion:** open the screen with K, click the `gameplay`
+category widget, click `Purge all keybinds in this category`, and assert the
+parsed `/keybindspurger status` reads `purged=gameplay` **and**
+`category=gameplay` (today the second click can only purge whatever category
+the command selected). A `ctl break` then leaves the dirt in place, while the
+same click after a `movement` selection must leave `purged=-`.
+`SELFTEST=1` selecting `movement` and asserting `purged=gameplay` ends `EXIT:1`.
+
+## 9. Slice 0.1.1 gate evidence (2026-11-25) — `blocked(no-controls-row-surface)`
+
+**Result of the 0.1.1 dispatch:** `blocked(no-controls-row-surface)`. Of the two
+surfaces the gate named, the mod-writable config path **exists** at this pin
+(§9); the per-category Controls-row surface **does not**. No package, no
+version, no registry/PR API call — the gate stopped the slice before red Test,
+glue, ladder, e2e or `fits`.
+
+**Family:** a config-only persistence slice, which is the half the pin admits:
+persist the four purge rules and the selected category through
+`ConfigFiles::write("keybindspurger/<name>")` / `read` under the mod's own
+`config/` folder, and restore them in `register_configs` / `config_loading` on
+the next launch. This keeps the client tier and needs no new gameplay hook.
+
+**Exact gap line:** §9 — `blocked(no-controls-row-surface)`; the config half is
+now `available(ConfigFiles::write)`.
+
+**Concrete `ctl` assertion:** apply `purge-all`, quit, relaunch on a fresh
+scratch home, and assert the parsed `/keybindspurger status` reads the same
+`all=1`/`purged=` tokens as before the quit; a `ctl break` of a dirt block two
+tiles north of the player must leave the block in place because the restored
+purge still cancels `key.attack`. `SELFTEST=1` (config write disabled) asserting
+the block was broken ends `EXIT:1`.
+
+**Per-category Controls-row buttons** stay `blocked(no-controls-row-surface)`
+and are re-checked only at a pin that stamps a vanilla-screen row /
+`KeyBindsList` surface — the pin's `Widgets` are documented for a mod-owned
+screen only and `ScreenView` exposes no row geometry.
+
+
+
+Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review, rust-port
+
+Gate run before any edit/build/test; full verbatim commands and output in
+`ports/_shared/evidence/keybindspurger/gate-controls-row-surface.log`.
+
+- **Half 1 — mod-writable config path: PRESENT.** `surface.json` carries
+  `method:ConfigFiles::{read,write,list,stat}`,
+  `method:prelude::ConfigHost::config_files`, and
+  `handle:ConfigPath::{new,owned_by,root}`. The SDK source
+  (`content/config_files.rs:18,24,73,114`) defines `ConfigFiles::write` and
+  `ConfigPath::owned_by`; `register_configs`/`config_loading` are stamped hooks.
+  So on-disk persistence across a relaunch is expressible. The 0.1.0 note
+  "the pin cannot persist a config" is corrected here.
+- **Half 2 — screen/widget surface for the Controls rows: ABSENT.** A grep over
+  `surface.json` for `KeyBindsList|KeyBindsScreen|CategoryEntry|ControlsScreen|
+  controls_screen|key_binds_list` returns nothing, and the same grep over every
+  `.rs` in `api-source.tar.xz` returns no match. `client/widgets.rs` says the
+  widgets are "for a mod's own screens (`ClientHost::mod_screen_open`)", and
+  `ScreenView` (`client/types.rs:747`) exposes only `id`, `menu`, `title`,
+  `rect`, `slots`, `mouse`, `partial_tick` — no per-category row list or
+  geometry. There is no mod-facing mixin/access-widener surface either (0.1.0 §4
+  deviation 1, unchanged). Drawing four buttons on the port's own screen is
+  what 0.1.0 already adapted and would fake the row surface the gate asks for.
+
+Per the brief's stop rule the slice ends here with grep evidence; the
+persistence rule's red test, glue, ladder, e2e `EXIT:` lines and both `fits`
+are not produced because no package was built.

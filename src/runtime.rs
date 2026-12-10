@@ -1,0 +1,680 @@
+//! Pure rules for KeybindsPurger — no `mod_api` or game types here.
+//!
+//! The artefact (`KeybindsPurger-1.4.0-neoforge-1.21.1.jar`) is a client-only mod
+//! whose four buttons unbind, or restore, every key mapping in a Controls
+//! category. This module is the pure decision rule: which mappings a purge
+//! covers, what a reset restores, and how a physical key press is counted. The
+//! game glue in `src/lib.rs` only reads the host, calls these rules and writes
+//! the result back.
+
+/// The mod id and resource namespace.
+pub const MOD_ID: &str = "keybindspurger";
+
+/// The one mapping the port registers to open its purge screen. The jar adds
+/// buttons to vanilla's Controls screen; the pin has no surface for patching a
+/// vanilla screen, so the port owns a screen and this key opens it.
+pub const OPEN_SCREEN_ID: &str = "open_screen";
+pub const OPEN_SCREEN_DEFAULT: &str = "key.keyboard.k";
+pub const OPEN_SCREEN_LABEL: &str = "key.keybindspurger.open_screen";
+
+/// The four button texts, verbatim from `assets/keybindspurger/lang/en_us.json`.
+pub const PURGE_CATEGORY_TEXT: &str = "Purge all keybinds in this category";
+pub const PURGE_ALL_TEXT: &str = "Purge all keybinds";
+pub const PURGE_NON_VANILLA_TEXT: &str = "Purge all non-vanilla keybinds";
+pub const RESET_CATEGORY_TEXT: &str = "Reset all keybinds in this category";
+
+/// The vanilla mappings `ClientHost::mapping` answers for at this pin (the same
+/// nine `keybindbundles` and `controlling` measured).
+pub const VANILLA_MAPPINGS: [&str; 9] = [
+    "key.attack",
+    "key.use",
+    "key.forward",
+    "key.left",
+    "key.back",
+    "key.right",
+    "key.jump",
+    "key.sneak",
+    "key.sprint",
+];
+
+/// The Controls categories a mapping belongs to. Mod-owned mappings fall in
+/// `Misc`, which is the category the jar's category button lives beside.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    #[default]
+    Movement,
+    Gameplay,
+    Inventory,
+    Misc,
+}
+
+/// The four operations the jar's buttons perform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    PurgeCategory,
+    PurgeAll,
+    PurgeNonVanilla,
+    ResetCategory,
+}
+
+/// Why a written config text could not be read back. A corrupt file must be a
+/// named error, not a silently empty purge: an empty state would look to the
+/// player like "nothing was purged after all".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigParseError {
+    /// The text is not the shape this port writes.
+    Unrecognised,
+    /// A `category`/`purged`/`exempt` token names no known category.
+    UnknownCategory(String),
+}
+
+impl std::fmt::Display for ConfigParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unrecognised => f.write_str("not a keybindspurger state file"),
+            Self::UnknownCategory(name) => write!(f, "unknown category {name:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigParseError {}
+
+/// Read a TOML `true`/`false` token.
+fn parse_bool(value: &str) -> Result<bool, ConfigParseError> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ConfigParseError::Unrecognised),
+    }
+}
+
+/// Read a `["movement", "misc"]` array (or `[]`) of category words.
+fn parse_categories(value: &str) -> Result<std::collections::BTreeSet<Category>, ConfigParseError> {
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or(ConfigParseError::Unrecognised)?;
+    let mut set = std::collections::BTreeSet::new();
+    for part in inner.split(',') {
+        let word = part.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let name = word
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .ok_or(ConfigParseError::Unrecognised)?;
+        set.insert(
+            Category::parse(name)
+                .ok_or_else(|| ConfigParseError::UnknownCategory(name.to_owned()))?,
+        );
+    }
+    Ok(set)
+}
+
+/// Read the quoted `category` token.
+fn parse_category_value(value: &str) -> Result<Category, ConfigParseError> {
+    let unquoted = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'));
+    parse_category(unquoted.unwrap_or(value))
+}
+
+/// One category from its command word.
+fn parse_category(name: &str) -> Result<Category, ConfigParseError> {
+    Category::parse(name).ok_or_else(|| ConfigParseError::UnknownCategory(name.to_owned()))
+}
+
+/// The session's purge state. Every field is derived from the four operations;
+/// nothing here knows about a host, a screen or a key code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Purge {
+    all: bool,
+    purged: std::collections::BTreeSet<Category>,
+    non_vanilla: bool,
+    exempt: std::collections::BTreeSet<Category>,
+    category: Category,
+    seen: usize,
+    blocked: usize,
+    actions: usize,
+    last: Option<String>,
+}
+
+impl Category {
+    /// Parse the category names used by the command readout.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "movement" => Some(Self::Movement),
+            "gameplay" => Some(Self::Gameplay),
+            "inventory" => Some(Self::Inventory),
+            "misc" => Some(Self::Misc),
+            _ => None,
+        }
+    }
+
+    /// The stable command word for this category.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movement => "movement",
+            Self::Gameplay => "gameplay",
+            Self::Inventory => "inventory",
+            Self::Misc => "misc",
+        }
+    }
+
+    /// Classify a mapping name into the Controls column the jar's per-category
+    /// button would act on. A mod-owned name has no declared category at the
+    /// pin, so it falls in `Misc`, as the jar's category entry does for mods.
+    pub fn of(mapping: &str) -> Self {
+        match mapping {
+            "key.forward" | "key.left" | "key.back" | "key.right" | "key.jump" | "key.sneak"
+            | "key.sprint" => Self::Movement,
+            "key.attack" | "key.use" | "key.pick_item" => Self::Gameplay,
+            "key.inventory" | "key.swap_offhand" | "key.drop" => Self::Inventory,
+            _ if mapping.starts_with("key.hotbar.") => Self::Inventory,
+            _ => Self::Misc,
+        }
+    }
+}
+
+impl Action {
+    /// Parse the action words used by the command readout.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "purge-category" => Some(Self::PurgeCategory),
+            "purge-all" => Some(Self::PurgeAll),
+            "non-vanilla" => Some(Self::PurgeNonVanilla),
+            "reset-category" => Some(Self::ResetCategory),
+            _ => None,
+        }
+    }
+
+    /// The jar's own button text for this action, from `en_us.json`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PurgeCategory => PURGE_CATEGORY_TEXT,
+            Self::PurgeAll => PURGE_ALL_TEXT,
+            Self::PurgeNonVanilla => PURGE_NON_VANILLA_TEXT,
+            Self::ResetCategory => RESET_CATEGORY_TEXT,
+        }
+    }
+}
+
+/// Whether a mapping is one of the nine vanilla mappings the pin exposes.
+pub fn is_vanilla(mapping: &str) -> bool {
+    VANILLA_MAPPINGS.contains(&mapping)
+}
+
+impl Purge {
+    /// An empty purge: nothing is suppressed and nothing has been observed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Which category the category buttons currently act on.
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    /// Choose the category for the next category button press.
+    pub fn set_category(&mut self, category: Category) {
+        self.category = category;
+    }
+
+    /// Apply one of the jar's four operations. `category` is the selected
+    /// Controls category, used by the two per-category operations.
+    pub fn apply(&mut self, action: Action, category: Category) {
+        self.actions += 1;
+        match action {
+            Action::PurgeCategory => {
+                self.purged.insert(category);
+                self.exempt.remove(&category);
+            }
+            Action::PurgeAll => self.all = true,
+            Action::PurgeNonVanilla => self.non_vanilla = true,
+            Action::ResetCategory => {
+                self.exempt.insert(category);
+                self.purged.remove(&category);
+            }
+        }
+    }
+
+    /// Whether a physical press of `mapping` must be dropped. An exempt
+    /// category wins over every other rule, which is how a reset restores a
+    /// category even after "purge all" was pressed.
+    pub fn blocks(&self, mapping: &str) -> bool {
+        let category = Category::of(mapping);
+        if self.exempt.contains(&category) {
+            return false;
+        }
+        if self.all || self.purged.contains(&category) {
+            return true;
+        }
+        self.non_vanilla && !is_vanilla(mapping)
+    }
+
+    /// Observe one key event. Releases are never cancelled (the game ignores a
+    /// cancel on release); presses are counted, and a blocked one is recorded.
+    pub fn observe(&mut self, mapping: &str, pressed: bool) -> bool {
+        if !pressed {
+            return false;
+        }
+        self.seen += 1;
+        self.last = Some(mapping.to_owned());
+        let blocked = self.blocks(mapping);
+        if blocked {
+            self.blocked += 1;
+        }
+        blocked
+    }
+
+    /// Physical presses seen this session.
+    pub fn seen(&self) -> usize {
+        self.seen
+    }
+
+    /// Physical presses dropped by an active purge.
+    pub fn blocked(&self) -> usize {
+        self.blocked
+    }
+
+    /// Button/command operations applied this session.
+    pub fn actions(&self) -> usize {
+        self.actions
+    }
+
+    /// The most recently observed mapping name.
+    pub fn last(&self) -> Option<&str> {
+        self.last.as_deref()
+    }
+
+    /// A parsed, single-line readout: every value is a `key=value` token.
+    pub fn status_line(&self) -> String {
+        let purged = self
+            .purged
+            .iter()
+            .map(|category| category.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let exempt = self
+            .exempt
+            .iter()
+            .map(|category| category.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "keybindspurger: all={} purged={} nonvanilla={} exempt={} category={} seen={} blocked={} actions={} last={}",
+            u8::from(self.all),
+            if purged.is_empty() { "-" } else { &purged },
+            u8::from(self.non_vanilla),
+            if exempt.is_empty() { "-" } else { &exempt },
+            self.category.as_str(),
+            self.seen,
+            self.blocked,
+            self.actions,
+            self.last.as_deref().unwrap_or("-"),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jump() -> &'static str {
+        "key.jump"
+    }
+
+    #[test]
+    fn a_fresh_purge_blocks_nothing() {
+        let purge = Purge::new();
+        assert!(!purge.blocks(jump()));
+        assert_eq!(purge.seen(), 0);
+        assert_eq!(purge.blocked(), 0);
+    }
+
+    #[test]
+    fn purge_all_blocks_every_mapping() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        assert!(purge.blocks(jump()));
+        assert!(purge.blocks("key.attack"));
+        assert!(purge.blocks("some.mod.binding"));
+    }
+
+    #[test]
+    fn purge_category_only_blocks_that_category() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeCategory, Category::Movement);
+        assert!(purge.blocks("key.forward"));
+        assert!(purge.blocks("key.jump"));
+        assert!(!purge.blocks("key.attack"));
+    }
+
+    #[test]
+    fn purge_non_vanilla_leaves_the_nine_vanilla_mappings_alone() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeNonVanilla, Category::Misc);
+        for key in VANILLA_MAPPINGS {
+            assert!(!purge.blocks(key), "vanilla mapping {key} was purged");
+        }
+        assert!(purge.blocks("some.mod.binding"));
+    }
+
+    #[test]
+    fn a_mod_mapping_is_in_the_misc_category() {
+        assert_eq!(Category::of("some.mod.binding"), Category::Misc);
+        assert_eq!(Category::of("key.hotbar.1"), Category::Inventory);
+    }
+
+    #[test]
+    fn reset_category_restores_keys_even_after_purge_all() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        assert!(purge.blocks("key.forward"));
+        purge.apply(Action::ResetCategory, Category::Movement);
+        assert!(
+            !purge.blocks("key.forward"),
+            "reset did not restore movement"
+        );
+        assert!(
+            purge.blocks("key.attack"),
+            "reset leaked outside its category"
+        );
+    }
+
+    #[test]
+    fn reset_then_purge_again_blocks_again() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Misc);
+        purge.apply(Action::ResetCategory, Category::Movement);
+        purge.apply(Action::PurgeCategory, Category::Movement);
+        assert!(purge.blocks("key.forward"));
+    }
+
+    #[test]
+    fn observe_counts_presses_but_not_releases() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Misc);
+        assert!(
+            !purge.observe(jump(), false),
+            "a release must never be cancelled"
+        );
+        assert_eq!(purge.seen(), 0);
+        assert!(purge.observe(jump(), true));
+        assert_eq!(purge.seen(), 1);
+        assert_eq!(purge.blocked(), 1);
+    }
+
+    #[test]
+    fn observe_records_the_last_mapping() {
+        let mut purge = Purge::new();
+        purge.observe("key.jump", true);
+        purge.apply(Action::PurgeAll, Category::Misc);
+        purge.observe("key.attack", true);
+        assert_eq!(purge.last(), Some("key.attack"));
+    }
+
+    #[test]
+    fn status_line_is_parsable() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Misc);
+        purge.observe(jump(), true);
+        let line = purge.status_line();
+        assert!(line.starts_with("keybindspurger: "));
+        assert!(line.contains("all=1"), "{line}");
+        assert!(line.contains("seen=1"), "{line}");
+        assert!(line.contains("blocked=1"), "{line}");
+        assert!(line.contains("last=key.jump"), "{line}");
+    }
+
+    #[test]
+    fn an_unset_purge_has_no_all_flag() {
+        let purge = Purge::new();
+        assert!(purge.status_line().contains("all=0"));
+    }
+
+    #[test]
+    fn action_parse_round_trips() {
+        for (word, action) in [
+            ("purge-category", Action::PurgeCategory),
+            ("purge-all", Action::PurgeAll),
+            ("non-vanilla", Action::PurgeNonVanilla),
+            ("reset-category", Action::ResetCategory),
+        ] {
+            assert_eq!(Action::parse(word), Some(action));
+        }
+        assert_eq!(Action::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn category_parse_round_trips() {
+        for (word, category) in [
+            ("movement", Category::Movement),
+            ("gameplay", Category::Gameplay),
+            ("inventory", Category::Inventory),
+            ("misc", Category::Misc),
+        ] {
+            assert_eq!(Category::parse(word), Some(category));
+            assert_eq!(category.as_str(), word);
+        }
+        assert_eq!(Category::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn applying_an_action_counts_it_and_tracks_the_category() {
+        let mut purge = Purge::new();
+        purge.set_category(Category::Gameplay);
+        purge.apply(Action::PurgeCategory, purge.category());
+        assert_eq!(purge.actions(), 1);
+        assert_eq!(purge.category(), Category::Gameplay);
+        assert!(purge.blocks("key.attack"));
+        assert!(!purge.blocks("key.forward"));
+    }
+
+    #[test]
+    fn the_four_button_texts_come_from_the_jar() {
+        assert_eq!(PURGE_CATEGORY_TEXT, "Purge all keybinds in this category");
+        assert_eq!(PURGE_ALL_TEXT, "Purge all keybinds");
+        assert_eq!(PURGE_NON_VANILLA_TEXT, "Purge all non-vanilla keybinds");
+        assert_eq!(RESET_CATEGORY_TEXT, "Reset all keybinds in this category");
+    }
+
+    #[test]
+    fn the_registered_key_and_id_are_stable() {
+        assert_eq!(MOD_ID, "keybindspurger");
+        assert_eq!(OPEN_SCREEN_ID, "open_screen");
+        assert_eq!(OPEN_SCREEN_DEFAULT, "key.keyboard.k");
+    }
+}
+
+// ---- Slice 0.1.1: the purge state persists across a relaunch ----
+
+impl Purge {
+    /// The stable on-disk name of this mod's state file inside its own
+    /// `config/keybindspurger/` folder.
+    pub const STATE_FILE: &'static str = "state.toml";
+
+    /// Serialise the four rules and the selected category as the text written
+    /// to the config file. Every token of `status_line` that survives a
+    /// relaunch is here; the session counters (`seen`, `blocked`, `actions`,
+    /// `last`) are deliberately not, because a restored count would claim
+    /// presses that did not happen in this session.
+    pub fn to_config(&self) -> String {
+        let list = |set: &std::collections::BTreeSet<Category>| {
+            if set.is_empty() {
+                "[]".to_owned()
+            } else {
+                let words = set
+                    .iter()
+                    .map(|category| format!("{:?}", category.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[{words}]")
+            }
+        };
+        format!(
+            "# KeybindsPurger state, written by the mod. Delete it to start fresh.\n\
+             all = {}\npurged = {}\nnon_vanilla = {}\nexempt = {}\ncategory = {:?}\n",
+            self.all,
+            list(&self.purged),
+            self.non_vanilla,
+            list(&self.exempt),
+            self.category.as_str(),
+        )
+    }
+
+    /// Keep this session's counters on a state restored from disk: the
+    /// counters describe presses that happened here, so a restore must not
+    /// zero them (the player is mid-session) nor invent them.
+    pub fn adopt_counters(
+        &mut self,
+        seen: usize,
+        blocked: usize,
+        actions: usize,
+        last: Option<String>,
+    ) {
+        self.seen = seen;
+        self.blocked = blocked;
+        self.actions = actions;
+        self.last = last;
+    }
+
+    /// Read back what [`Purge::to_config`] wrote. A missing or empty text is a
+    /// fresh purge; a text this port cannot parse is that error, never a
+    /// silently empty state, so a corrupt file cannot look like "nothing
+    /// purged".
+    pub fn from_config(text: &str) -> Result<Self, ConfigParseError> {
+        let mut purge = Self::default();
+        let mut assigned = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(ConfigParseError::Unrecognised);
+            };
+            let (key, value) = (key.trim(), value.trim());
+            match key {
+                "all" => purge.all = parse_bool(value)?,
+                "non_vanilla" => purge.non_vanilla = parse_bool(value)?,
+                "purged" => purge.purged = parse_categories(value)?,
+                "exempt" => purge.exempt = parse_categories(value)?,
+                "category" => purge.category = parse_category_value(value)?,
+                // A key a later version adds is not a reason to lose the rest:
+                // skip it, and let the other keys still decide the state.
+                _ => continue,
+            }
+            assigned = true;
+        }
+        // A file this port has not written yet, or one the player emptied,
+        // is a fresh state rather than a corrupt one.
+        if !assigned {
+            return Ok(Self::default());
+        }
+        Ok(purge)
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_purge_round_trips_through_its_config_text() {
+        let purge = Purge::new();
+        let text = purge.to_config();
+        let back = Purge::from_config(&text).expect("a written state must parse");
+        assert_eq!(back, purge);
+    }
+
+    #[test]
+    fn purge_all_survives_a_round_trip() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        assert!(back.blocks("key.jump"), "purge-all was lost");
+        assert!(back.blocks("some.mod.binding"), "purge-all was lost");
+    }
+
+    #[test]
+    fn the_purged_and_exempt_categories_survive_a_round_trip() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeCategory, Category::Movement);
+        purge.apply(Action::PurgeCategory, Category::Inventory);
+        purge.apply(Action::ResetCategory, Category::Inventory);
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        assert!(back.blocks("key.forward"), "the purged category was lost");
+        assert!(!back.blocks("key.hotbar.1"), "the exempt category was lost");
+    }
+
+    #[test]
+    fn the_selected_category_and_the_non_vanilla_rule_survive_a_round_trip() {
+        let mut purge = Purge::new();
+        purge.set_category(Category::Gameplay);
+        purge.apply(Action::PurgeNonVanilla, purge.category());
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        assert_eq!(back.category(), Category::Gameplay);
+        assert!(
+            back.blocks("some.mod.binding"),
+            "the non-vanilla rule was lost"
+        );
+        assert!(
+            !back.blocks("key.attack"),
+            "the non-vanilla rule ate a vanilla key"
+        );
+    }
+
+    #[test]
+    fn the_session_counters_are_not_restored() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Misc);
+        purge.observe("key.attack", true);
+        assert_eq!(purge.seen(), 1);
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        assert_eq!(back.seen(), 0, "a restored seen count invents presses");
+        assert_eq!(
+            back.blocked(),
+            0,
+            "a restored blocked count invents presses"
+        );
+        assert_eq!(back.actions(), 0, "a restored action count invents presses");
+    }
+
+    #[test]
+    fn an_empty_or_missing_config_text_is_a_fresh_purge() {
+        for text in ["", "   \n\t "] {
+            let purge = Purge::from_config(text).expect("an empty config is not an error");
+            assert_eq!(purge, Purge::new());
+            assert!(!purge.blocks("key.jump"));
+        }
+    }
+
+    #[test]
+    fn a_config_text_that_cannot_be_parsed_is_an_error_not_an_empty_state() {
+        assert_eq!(
+            Purge::from_config("this is not a keybindspurger state"),
+            Err(ConfigParseError::Unrecognised)
+        );
+        assert_eq!(
+            Purge::from_config("category=nowhere"),
+            Err(ConfigParseError::UnknownCategory("nowhere".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_written_text_is_parsable_tokens_not_a_format_secret() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        purge.apply(Action::PurgeCategory, Category::Inventory);
+        purge.set_category(Category::Gameplay);
+        let text = purge.to_config();
+        assert!(text.contains("all = true"), "{text}");
+        assert!(text.contains("category = \"gameplay\""), "{text}");
+        assert!(
+            text.contains("purged = [\"inventory\"]"),
+            "purge-all must not invent a per-category purge: {text}"
+        );
+    }
+}

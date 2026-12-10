@@ -1,0 +1,8 @@
+[package]
+name = "keybindspurger"
+version = "0.1.1"
+edition = "2024"
+
+[dependencies]
+# R9: the pinned SDK's API crate is the only dependency the registry accepts.
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
