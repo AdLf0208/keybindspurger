@@ -37,8 +37,14 @@ pub const VANILLA_MAPPINGS: [&str; 9] = [
     "key.sprint",
 ];
 
-/// The Controls categories a mapping belongs to. Mod-owned mappings fall in
-/// `Misc`, which is the category the jar's category button lives beside.
+/// The Controls categories a mapping belongs to, at the pin's
+/// `keybinds::CATEGORIES` set (movement, misc, multiplayer, gameplay,
+/// inventory, creative, spectator, debug). The declaration order here is
+/// the port's historic widget order with the four completed categories
+/// appended, so existing status tokens keep their order. Mod-owned
+/// mappings still fall in `Misc`: the SDK surfaces a mod's declared
+/// category only as a translated label, with no stable word to select by
+/// (`blocked(no-stable-mod-category-id)` in notes §14).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     #[default]
@@ -46,6 +52,10 @@ pub enum Category {
     Gameplay,
     Inventory,
     Misc,
+    Multiplayer,
+    Creative,
+    Spectator,
+    Debug,
 }
 
 /// The four operations the jar's buttons perform.
@@ -141,13 +151,18 @@ pub struct Purge {
 }
 
 impl Category {
-    /// The four Controls categories, in the order the port's own screen
-    /// shows its category-selection widget row.
-    pub const ALL: [Category; 4] = [
+    /// The eight Controls categories, in the order the port's own screen
+    /// shows its category-selection widget row: the original four first,
+    /// then the four slice 0.1.6 completed.
+    pub const ALL: [Category; 8] = [
         Category::Movement,
         Category::Gameplay,
         Category::Inventory,
         Category::Misc,
+        Category::Multiplayer,
+        Category::Creative,
+        Category::Spectator,
+        Category::Debug,
     ];
 
     /// Parse the category names used by the command readout.
@@ -157,6 +172,10 @@ impl Category {
             "gameplay" => Some(Self::Gameplay),
             "inventory" => Some(Self::Inventory),
             "misc" => Some(Self::Misc),
+            "multiplayer" => Some(Self::Multiplayer),
+            "creative" => Some(Self::Creative),
+            "spectator" => Some(Self::Spectator),
+            "debug" => Some(Self::Debug),
             _ => None,
         }
     }
@@ -174,12 +193,22 @@ impl Category {
             Self::Gameplay => "gameplay",
             Self::Inventory => "inventory",
             Self::Misc => "misc",
+            Self::Multiplayer => "multiplayer",
+            Self::Creative => "creative",
+            Self::Spectator => "spectator",
+            Self::Debug => "debug",
         }
     }
 
-    /// Classify a mapping name into the Controls column the jar's per-category
-    /// button would act on. A mod-owned name has no declared category at the
-    /// pin, so it falls in `Misc`, as the jar's category entry does for mods.
+    /// Classify a mapping name into the Controls column the jar's
+    /// per-category button would act on, following the pin's `MAPPINGS`
+    /// table (`horizon-client-input/src/keybinds.rs:9-76` at `11cd443`)
+    /// and its `HORIZON_MAPPINGS` (`key.emote` is multiplayer,
+    /// `key.fullbright` is misc). The pin puts
+    /// `key.toggleSpectatorShaderEffects` in misc, so only the two actual
+    /// spectator mappings classify as spectator; every `key.debug.*`
+    /// mapping is debug. A mod-owned name falls in `Misc` (see
+    /// [`binding_category`]).
     pub fn of(mapping: &str) -> Self {
         match mapping {
             "key.forward" | "key.left" | "key.back" | "key.right" | "key.jump" | "key.sneak"
@@ -188,7 +217,25 @@ impl Category {
             "key.inventory" | "key.swapOffhand" | "key.swap_offhand" | "key.drop" => {
                 Self::Inventory
             }
+            "key.chat"
+            | "key.playerlist"
+            | "key.command"
+            | "key.friends"
+            | "key.socialInteractions"
+            | "key.emote" => Self::Multiplayer,
+            "key.saveToolbarActivator" | "key.loadToolbarActivator" => Self::Creative,
+            "key.spectatorOutlines" | "key.spectatorHotbar" => Self::Spectator,
+            "key.toggleGui"
+            | "key.toggleSpectatorShaderEffects"
+            | "key.screenshot"
+            | "key.togglePerspective"
+            | "key.smoothCamera"
+            | "key.fullscreen"
+            | "key.advancements"
+            | "key.quickActions"
+            | "key.fullbright" => Self::Misc,
             _ if mapping.starts_with("key.hotbar.") => Self::Inventory,
+            _ if mapping.starts_with("key.debug.") => Self::Debug,
             _ => Self::Misc,
         }
     }
@@ -536,6 +583,13 @@ impl Purge {
     /// `config/keybindspurger/` folder.
     pub const STATE_FILE: &'static str = "state.toml";
 
+    /// The `category_schema` value this version writes. A state file
+    /// without the marker predates slice 0.1.6, when `misc` also covered
+    /// the multiplayer, creative, spectator and debug mappings; such a
+    /// legacy `misc` expands on load (see [`Purge::from_config`]) instead
+    /// of silently narrowing to the true misc bindings.
+    pub const CATEGORY_SCHEMA: u32 = 2;
+
     /// Serialise the four rules and the selected category as the text written
     /// to the config file. Every token of `status_line` that survives a
     /// relaunch is here; the session counters (`seen`, `blocked`, `actions`,
@@ -556,7 +610,8 @@ impl Purge {
         };
         format!(
             "# KeybindsPurger state, written by the mod. Delete it to start fresh.\n\
-             all = {}\npurged = {}\nnon_vanilla = {}\nexempt = {}\ncategory = {:?}\n",
+             category_schema = {}\nall = {}\npurged = {}\nnon_vanilla = {}\nexempt = {}\ncategory = {:?}\n",
+            Self::CATEGORY_SCHEMA,
             self.all,
             list(&self.purged),
             self.non_vanilla,
@@ -588,6 +643,7 @@ impl Purge {
     pub fn from_config(text: &str) -> Result<Self, ConfigParseError> {
         let mut purge = Self::default();
         let mut assigned = false;
+        let mut current_schema = false;
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -598,6 +654,10 @@ impl Purge {
             };
             let (key, value) = (key.trim(), value.trim());
             match key {
+                "category_schema" => {
+                    current_schema = value == Self::CATEGORY_SCHEMA.to_string();
+                    continue;
+                }
                 "all" => purge.all = parse_bool(value)?,
                 "non_vanilla" => purge.non_vanilla = parse_bool(value)?,
                 "purged" => purge.purged = parse_categories(value)?,
@@ -613,6 +673,28 @@ impl Purge {
         // is a fresh state rather than a corrupt one.
         if !assigned {
             return Ok(Self::default());
+        }
+        if !current_schema {
+            // Slice 0.1.6 migration (deterministic): a pre-0.1.6 file has
+            // no `category_schema` marker, and its `misc` covered the true
+            // misc bindings plus every multiplayer, creative, spectator
+            // and debug binding. Expanding a legacy `misc` in `purged` /
+            // `exempt` to exactly that five-category set preserves what
+            // the player purged or exempted; the selected `category`
+            // narrows to true misc, since one selection cannot name five
+            // categories. The next write carries the schema marker and
+            // the literal expanded set, so this runs once.
+            for set in [&mut purge.purged, &mut purge.exempt] {
+                if set.remove(&Category::Misc) {
+                    set.extend([
+                        Category::Misc,
+                        Category::Multiplayer,
+                        Category::Creative,
+                        Category::Spectator,
+                        Category::Debug,
+                    ]);
+                }
+            }
         }
         Ok(purge)
     }
@@ -727,12 +809,24 @@ mod category_widget_tests {
     use super::*;
 
     #[test]
-    fn the_category_widget_row_is_the_four_category_words_in_order() {
+    fn the_category_widget_row_is_the_eight_category_words_in_order() {
         let labels: Vec<&str> = Category::ALL
             .iter()
             .map(|category| category.widget_label())
             .collect();
-        assert_eq!(labels, ["movement", "gameplay", "inventory", "misc"]);
+        assert_eq!(
+            labels,
+            [
+                "movement",
+                "gameplay",
+                "inventory",
+                "misc",
+                "multiplayer",
+                "creative",
+                "spectator",
+                "debug"
+            ]
+        );
         for category in Category::ALL {
             assert_eq!(
                 Category::parse(category.widget_label()),
@@ -1182,5 +1276,284 @@ impl Purge {
                 self.unbind_plan(bindings)
             }
         }
+    }
+}
+
+// ---- Slice 0.1.6: category completeness (multiplayer/creative/spectator/debug) ----
+
+#[cfg(test)]
+mod categories_tests {
+    use super::*;
+
+    fn binding(owner: &str, id: &str, key: &str, default_key: &str) -> BindingInput {
+        BindingInput {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            key: key.to_owned(),
+            modifiers: 0,
+            default_key: default_key.to_owned(),
+            default_modifiers: 0,
+            category: binding_category(owner, id),
+        }
+    }
+
+    fn unbind(owner: &str, id: &str) -> Rebind {
+        Rebind {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            key: UNBOUND_KEY.to_owned(),
+            modifiers: 0,
+        }
+    }
+
+    #[test]
+    fn category_words_cover_all_eight_controls_categories() {
+        for (word, category) in [
+            ("movement", Category::Movement),
+            ("gameplay", Category::Gameplay),
+            ("inventory", Category::Inventory),
+            ("misc", Category::Misc),
+            ("multiplayer", Category::Multiplayer),
+            ("creative", Category::Creative),
+            ("spectator", Category::Spectator),
+            ("debug", Category::Debug),
+        ] {
+            assert_eq!(Category::parse(word), Some(category), "{word}");
+            assert_eq!(category.as_str(), word);
+        }
+        assert_eq!(Category::ALL.len(), 8);
+    }
+
+    #[test]
+    fn multiplayer_ids_classify_as_multiplayer_not_misc() {
+        for id in [
+            "key.chat",
+            "key.playerlist",
+            "key.command",
+            "key.friends",
+            "key.socialInteractions",
+            "key.emote",
+        ] {
+            assert_eq!(Category::of(id), Category::Multiplayer, "{id}");
+            assert_eq!(binding_category("", id), Category::Multiplayer, "{id}");
+        }
+    }
+
+    #[test]
+    fn creative_spectator_and_debug_ids_classify_to_their_own_category() {
+        assert_eq!(Category::of("key.saveToolbarActivator"), Category::Creative);
+        assert_eq!(Category::of("key.loadToolbarActivator"), Category::Creative);
+        assert_eq!(Category::of("key.spectatorOutlines"), Category::Spectator);
+        assert_eq!(Category::of("key.spectatorHotbar"), Category::Spectator);
+        for id in [
+            "key.debug.overlay",
+            "key.debug.modifier",
+            "key.debug.crash",
+            "key.debug.fpsCharts",
+            "key.debug.improvedTransparency",
+        ] {
+            assert_eq!(Category::of(id), Category::Debug, "{id}");
+        }
+    }
+
+    #[test]
+    fn misc_is_narrowed_to_the_pins_misc_bindings() {
+        for id in [
+            "key.toggleGui",
+            "key.toggleSpectatorShaderEffects",
+            "key.screenshot",
+            "key.togglePerspective",
+            "key.advancements",
+            "key.quickActions",
+            "key.fullbright",
+        ] {
+            assert_eq!(Category::of(id), Category::Misc, "{id}");
+        }
+        assert_eq!(
+            Category::of("key.toggleSpectatorShaderEffects"),
+            Category::Misc,
+            "the pin table puts the spectator shader toggle in misc, not spectator"
+        );
+        assert_eq!(Category::of("some.mod.binding"), Category::Misc);
+        assert_eq!(binding_category("demo", "chat"), Category::Misc);
+    }
+
+    #[test]
+    fn multiplayer_purge_unbinds_chat_only_attack_and_movement_stay_bound() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeCategory, Category::Multiplayer);
+        assert!(purge.blocks("key.chat"));
+        assert!(!purge.blocks("key.attack"));
+        assert!(!purge.blocks("key.forward"));
+        assert!(!purge.blocks("key.toggleGui"));
+        let bindings = vec![
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+            binding("", "key.chat", "key.keyboard.t", "key.keyboard.t"),
+            binding("", "key.forward", "key.keyboard.w", "key.keyboard.w"),
+            binding("", "key.emote", "key.keyboard.b", "key.keyboard.b"),
+        ];
+        assert_eq!(
+            purge.unbind_plan(&bindings),
+            vec![unbind("", "key.chat"), unbind("", "key.emote")]
+        );
+    }
+
+    #[test]
+    fn creative_spectator_and_debug_purges_unbind_only_their_category() {
+        let bindings = vec![
+            binding(
+                "",
+                "key.saveToolbarActivator",
+                "key.keyboard.c",
+                "key.keyboard.c",
+            ),
+            binding(
+                "",
+                "key.spectatorHotbar",
+                "key.mouse.middle",
+                "key.mouse.middle",
+            ),
+            binding(
+                "",
+                "key.debug.overlay",
+                "key.keyboard.f3",
+                "key.keyboard.f3",
+            ),
+            binding("", "key.chat", "key.keyboard.t", "key.keyboard.t"),
+        ];
+        for (category, id) in [
+            (Category::Creative, "key.saveToolbarActivator"),
+            (Category::Spectator, "key.spectatorHotbar"),
+            (Category::Debug, "key.debug.overlay"),
+        ] {
+            let mut purge = Purge::new();
+            purge.apply(Action::PurgeCategory, category);
+            assert_eq!(
+                purge.unbind_plan(&bindings),
+                vec![unbind("", id)],
+                "{category:?} must unbind only its own bindings"
+            );
+            assert!(purge.blocks(id), "{category:?} must block {id}");
+            assert!(!purge.blocks("key.chat"), "{category:?} leaked into chat");
+        }
+    }
+
+    #[test]
+    fn misc_purge_no_longer_swallows_the_folded_categories() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeCategory, Category::Misc);
+        assert!(purge.blocks("key.toggleGui"));
+        assert!(!purge.blocks("key.chat"));
+        assert!(!purge.blocks("key.saveToolbarActivator"));
+        assert!(!purge.blocks("key.spectatorHotbar"));
+        assert!(!purge.blocks("key.debug.overlay"));
+        let bindings = vec![
+            binding("", "key.toggleGui", "key.keyboard.f1", "key.keyboard.f1"),
+            binding("", "key.chat", "key.keyboard.t", "key.keyboard.t"),
+            binding(
+                "",
+                "key.debug.overlay",
+                "key.keyboard.f3",
+                "key.keyboard.f3",
+            ),
+        ];
+        assert_eq!(
+            purge.unbind_plan(&bindings),
+            vec![unbind("", "key.toggleGui")]
+        );
+    }
+
+    #[test]
+    fn reset_multiplayer_restores_the_chat_default() {
+        let bindings = vec![
+            binding("", "key.chat", UNBOUND_KEY, "key.keyboard.t"),
+            binding("", "key.attack", UNBOUND_KEY, "key.mouse.left"),
+        ];
+        let purge = Purge::new();
+        assert_eq!(
+            purge.reset_plan(Category::Multiplayer, &bindings),
+            vec![Rebind {
+                owner: String::new(),
+                id: "key.chat".to_owned(),
+                key: "key.keyboard.t".to_owned(),
+                modifiers: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn selecting_a_new_category_widget_does_not_purge() {
+        for (word, category) in [
+            ("multiplayer", Category::Multiplayer),
+            ("creative", Category::Creative),
+            ("spectator", Category::Spectator),
+            ("debug", Category::Debug),
+        ] {
+            let mut purge = Purge::new();
+            assert!(purge.select_category_widget(word), "{word}");
+            assert_eq!(purge.category(), category);
+            let line = purge.status_line();
+            assert!(line.contains("purged=-"), "{line}");
+            assert!(line.contains(&format!("category={word}")), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_legacy_misc_purge_expands_to_the_categories_it_covered() {
+        let legacy = "# KeybindsPurger state, written by the mod. Delete it to start fresh.\n\
+                      all = false\npurged = [\"misc\"]\nnon_vanilla = false\nexempt = []\ncategory = \"misc\"\n";
+        let purge = Purge::from_config(legacy).expect("a 0.1.5 state must parse");
+        assert_eq!(purge.category(), Category::Misc);
+        for id in [
+            "key.toggleGui",
+            "key.chat",
+            "key.saveToolbarActivator",
+            "key.spectatorHotbar",
+            "key.debug.overlay",
+        ] {
+            assert!(purge.blocks(id), "legacy misc must still cover {id}");
+        }
+        assert!(!purge.blocks("key.attack"));
+        // The migrated state writes the schema marker and the literal
+        // expanded set, so a second read cannot expand it again.
+        let text = purge.to_config();
+        assert!(text.contains("category_schema = 2"), "{text}");
+        assert!(text.contains("\"multiplayer\""), "{text}");
+        let back = Purge::from_config(&text).expect("the migrated state must parse");
+        assert_eq!(back, purge);
+    }
+
+    #[test]
+    fn a_legacy_misc_exemption_expands_and_stays_exempt() {
+        let legacy = "all = true\npurged = []\nnon_vanilla = false\nexempt = [\"misc\"]\ncategory = \"movement\"\n";
+        let purge = Purge::from_config(legacy).expect("a 0.1.5 state must parse");
+        assert!(!purge.blocks("key.chat"), "legacy exempt misc covered chat");
+        assert!(!purge.blocks("key.debug.overlay"));
+        assert!(!purge.blocks("key.toggleGui"));
+        assert!(
+            purge.blocks("key.attack"),
+            "purge-all must still cover gameplay"
+        );
+    }
+
+    #[test]
+    fn a_schema2_misc_purge_reads_literally_without_expansion() {
+        let text = "category_schema = 2\nall = false\npurged = [\"misc\"]\nnon_vanilla = false\nexempt = []\ncategory = \"misc\"\n";
+        let purge = Purge::from_config(text).expect("a schema-2 state must parse");
+        assert!(purge.blocks("key.toggleGui"));
+        assert!(
+            !purge.blocks("key.chat"),
+            "schema-2 misc must not swallow chat"
+        );
+        assert!(!purge.blocks("key.debug.overlay"));
+    }
+
+    #[test]
+    fn a_legacy_state_without_misc_is_unchanged_by_migration() {
+        let legacy = "all = false\npurged = [\"gameplay\"]\nnon_vanilla = false\nexempt = []\ncategory = \"gameplay\"\n";
+        let purge = Purge::from_config(legacy).expect("a 0.1.5 state must parse");
+        assert!(purge.blocks("key.attack"));
+        assert!(!purge.blocks("key.chat"));
+        assert_eq!(purge.category(), Category::Gameplay);
     }
 }

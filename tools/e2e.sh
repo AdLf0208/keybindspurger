@@ -20,6 +20,11 @@
 # unbound name), a reset must show the default `key.mouse.left` again, and
 # the unbound state must survive a quit+relaunch on the same game folder
 # (the engine saved the settings; our state.toml counters stay 0).
+# Slice 0.1.6 adds category completeness: the status also carries
+# `chatkey=<current key of key.chat>`, the widget row carries all eight
+# category words, and a multiplayer purge must show
+# `chatkey=key.keyboard.unknown` with `attackkey` untouched, a multiplayer
+# reset restoring `key.keyboard.t`.
 #
 # CONTROL=1 runs the same world on the unmodded game and must FAIL.
 # SELFTEST=1 asserts the impossible on the modded game and must FAIL.
@@ -134,7 +139,9 @@ has "$status" "all=0 purged=- nonvanilla=0 exempt=- category=movement seen=0 blo
     || fail "a fresh package did not report an empty purge: $status"
 has "$status" "attackkey=key.mouse.left" \
     || fail "a fresh package did not report the default key.attack binding: $status"
-echo "fresh parsed readback: key.attack bound to its default key.mouse.left"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "a fresh package did not report the default key.chat binding: $status"
+echo "fresh parsed readback: key.attack bound to its default key.mouse.left, key.chat to key.keyboard.t"
 
 say "the registered K key opens a screen with the jar's four button texts"
 ctl key k tap >/dev/null; ctl wait 3 >/dev/null
@@ -146,13 +153,14 @@ for text in "Purge all keybinds in this category" "Purge all keybinds" \
     n=$(echo "$ui" | jq -r --arg t "$text" '[.widgets[] | select(.label == $t)] | length')
     [ "$n" = 1 ] || fail "the parsed ui has no single '$text' button (count=$n)"
 done
-# Slice 0.1.3: the category-selection widget row carries the four category
-# words verbatim, one button each.
-for word in movement gameplay inventory misc; do
+# Slice 0.1.3: the category-selection widget row carries the category
+# words verbatim, one button each. Slice 0.1.6 completes the row to the
+# pin's eight Controls categories.
+for word in movement gameplay inventory misc multiplayer creative spectator debug; do
     n=$(echo "$ui" | jq -r --arg t "$word" '[.widgets[] | select(.label == $t)] | length')
     [ "$n" = 1 ] || fail "the parsed ui has no single '$word' category widget (count=$n)"
 done
-echo "parsed ui carries the four action buttons and the four category widgets"
+echo "parsed ui carries the four action buttons and the eight category widgets"
 button_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds") | .id' | head -1)
 echo "purge-all button id: $button_id"
 [ -n "$button_id" ] || fail "no purge-all button id in the parsed ui"
@@ -278,6 +286,65 @@ echo "block after the non-vanilla break: $nonvanilla_block"
 probe=$(line status); echo "status at the end: $probe"
 has "$probe" "last=key.attack" || fail "the parsed last mapping is wrong: $probe"
 
+# ---- Slice 0.1.6: category completeness — multiplayer gets its own purge ----
+# The widget row now carries multiplayer/creative/spectator/debug instead of
+# folding them into misc. Selecting multiplayer by click and purging the
+# category must really unbind key.chat (parsed chatkey) while key.attack
+# stays on its default; a multiplayer reset restores key.keyboard.t.
+say "category completeness: the multiplayer widget purges chat only, reset restores key.keyboard.t"
+# The widget purge-all leg above left purge-all on (only gameplay exempt),
+# so key.chat is unbound here. Reset multiplayer first: its defaults must
+# come back while key.attack stays on its own default.
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the widget purge: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the widget purge: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the widget purge: $reply"
+echo "parsed readbacks before the multiplayer widget purge: chatkey=key.keyboard.t attackkey=key.mouse.left"
+# The purge-all leg above also unbound this port's own open_screen mapping
+# (the documented 0.1.5 divergence: the jar registers no key of its own), so
+# K cannot reopen the screen here; the command path still can.
+line open >/dev/null
+ctl wait 3 >/dev/null
+[ "$(screen_now)" = mod ] || fail "the open command did not reopen the mod screen for the multiplayer leg (screen=$(screen_now))"
+ui=$(ctl ui)
+echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+multiplayer_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "multiplayer") | .id' | head -1)
+purge_cat_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+echo "multiplayer widget id: $multiplayer_id purge-category id: $purge_cat_id"
+[ -n "$multiplayer_id" ] && [ -n "$purge_cat_id" ] \
+    || fail "a multiplayer-leg widget id was missing from the parsed ui"
+ctl click "$multiplayer_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the multiplayer widget click: $status"
+has "$status" "category=multiplayer" || fail "the multiplayer widget did not select multiplayer: $status"
+has "$status" "purged=-" || fail "a bare multiplayer selection purged something: $status"
+ctl click "$purge_cat_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the multiplayer purge-category click: $status"
+has "$status" "purged=multiplayer" || fail "the multiplayer purge was not recorded: $status"
+has "$status" "category=multiplayer" || fail "the selected category changed under the multiplayer purge: $status"
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer purge did not really unbind key.chat: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer purge wrongly unbound key.attack: $status"
+echo "parsed readbacks after the multiplayer purge: chatkey=key.keyboard.unknown attackkey=key.mouse.left (attack untouched)"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (key.chat stayed bound after the multiplayer purge)"
+    has "$status" "chatkey=key.keyboard.t" \
+        || fail "SELFTEST: the multiplayer purge correctly unbound key.chat (chatkey=key.keyboard.unknown)"
+    fail "SELFTEST: key.chat wrongly stayed bound after the multiplayer purge"
+fi
+ctl screenshot "$EV/raw/categorywidget-after-multiplayer-purge.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/categorywidget-after-multiplayer-purge.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen after the multiplayer leg (screen=$(screen_now))"
+reply=$(line reset-category multiplayer); echo "multiplayer reset: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore the default key.chat binding: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack: $reply"
+echo "parsed readbacks after the multiplayer reset: chatkey=key.keyboard.t attackkey=key.mouse.left (default restored)"
+
 # ---- Slice 0.1.1: the purge rules persist across a relaunch ----
 # The rule under test: `purge-all` is written to config/keybindspurger/state.toml
 # and read back on the next launch, so a purged attack stays purged after a quit.
@@ -399,4 +466,4 @@ echo "block after the reset break: $rebound_block"
     || fail "the restored default binding did not break the block: $rebound_block"
 echo "parsed readback after the post-relaunch reset: attackkey=key.mouse.left and the block broke"
 
-echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the four category words, selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); the unmodded control and the SELFTEST inversion fail"
+echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the eight category words (movement/gameplay/inventory/misc/multiplayer/creative/spectator/debug), selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); since 0.1.6 multiplayer has its own selection and purge (parsed chatkey=key.keyboard.unknown with attackkey=key.mouse.left untouched after the multiplayer widget purge, chatkey=key.keyboard.t restored by reset-category multiplayer); the unmodded control and the SELFTEST inversion fail"

@@ -819,3 +819,188 @@ multiplayer restores `chatkey=key.keyboard.t` and the movement/attack
 breaks still work. SELFTEST asserting the chat binding survived the
 multiplayer purge ends EXIT:1. The forwarded default/SELFTEST/CONTROL
 legs stay PASS / FAIL / FAIL.
+
+## 14. Slice 0.1.6 — category completeness (2026-12-11, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family (the 0.1.5 next slice, done).** `Category` grows from the four
+starting words to the pin's eight Controls categories: multiplayer,
+creative, spectator and debug get their own selection and purge
+semantics instead of folding into `misc`. The section-13 four-category
+fold row is closed by this slice. The vanilla Controls row stays
+`blocked(no-controls-row-surface)` (re-checked only at a new pin; not
+reopened).
+
+**Gate first (`categories-slice-0.1.6/gate-categories.log`).** Taxonomy
+re-derived, not guessed:
+
+- The jar defines no category words of its own: its two
+  `KeyBindsListCategoryEntryMixin` variants sit on every vanilla
+  category entry and act on `getKeyMappingsForCategory(category)`, so
+  the taxonomy is vanilla Controls categories. The jar's
+  `Constants.VANILLA_KEYBINDS` (35 ids) is its non-vanilla list, not a
+  category table.
+- At pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` the engine table
+  (`horizon-client-input/src/keybinds.rs:9-76`) carries 62 vanilla
+  bindings in 8 categories: movement 7, misc 8, multiplayer 5
+  (`key.chat` default `key.keyboard.t`), gameplay 3, inventory 12,
+  creative 2 (`saveToolbarActivator`/`loadToolbarActivator`), spectator
+  2 (`spectatorOutlines`/`spectatorHotbar`), debug 23 (all
+  `key.debug.*`); its `CATEGORIES` order is at `keybinds.rs:117-126`.
+  Horizon's own bindings (`HORIZON_MAPPINGS`): `key.emote` multiplayer,
+  `key.fullbright` misc. Trap measured: `key.toggleSpectatorShaderEffects`
+  is **misc** in the pin table, not spectator.
+- Per-category verdicts: all eight `available` through the pure id
+  table (`Category::of` / `binding_category`). Mod-owned declared
+  categories are `blocked(no-stable-mod-category-id)`: the SDK surfaces
+  `RegisteredKeyBind.category` only as a translated label
+  (`key_mapping.rs:105`; engine fills it via `lang::get` at
+  `client_input_reads.rs:81,139-143`), so no stable word exists to
+  select by; mod-owned bindings keep the `Misc` fallback. The vanilla
+  Controls-row symbols (`KeyBindsList`, `KeyBindsScreen`,
+  `CategoryEntry`, `ControlsScreen`) still count 0 in `surface.json`.
+
+**Migration (0.1.5 `state.toml`, stated deterministic).** 0.1.5 files
+carry no schema marker and their `misc` covered true misc plus the
+folded four. `Purge::to_config` now writes `category_schema = 2`;
+`from_config` treats a marker-less file as legacy and expands a legacy
+`misc` in `purged`/`exempt` to `{misc, multiplayer, creative,
+spectator, debug}`, preserving exactly what the player purged or
+exempted, while the selected `category` narrows to true misc (one
+selection cannot name five). The next write carries the marker and the
+literal expanded set, so migration runs once; a schema-2 `misc` reads
+literally. Breakage named: a 0.1.5 selection of `misc` no longer
+reselects as the folded set (it selects true misc; the purge/exempt
+sets still cover the folded categories until reset per category).
+
+**Pure rules (`src/runtime.rs`, TDD red first).** Red: 20 E0599 errors,
+exit 101 (`test-red.log`: no `Multiplayer`/`Creative`/`Spectator`/
+`Debug` variants). Green: 52 passed (39 existing + 13 new:
+eight-word parse round-trip, multiplayer/creative/spectator/debug id
+classification, misc narrowed incl. the spectator-shader trap,
+multiplayer purge unbinds chat+emote only with attack untouched,
+creative/spectator/debug purge plans, misc no longer swallows,
+multiplayer reset restores `key.keyboard.t`, new widget selections do
+not purge, legacy misc purge/exemption expansion, schema-2 literal
+read, legacy non-misc state unchanged). `Category::ALL` keeps the
+historic four first and appends the new four, so existing status-token
+order is unchanged.
+
+**Glue (`src/lib.rs`).** The screen's category row grows to eight
+buttons laid out in two rows of four (panel height 190 -> 216) so
+`multiplayer`/`spectator` stay legible; the `category` command word and
+the widget words come from the same `Category::parse`. `status`
+appends the parsed readback `chatkey=<current key.chat binding>` from
+the same enumeration as `attackkey`. Version 0.1.6 in
+`horizon-mod.toml` + `Cargo.toml`. Changelog 0.1.6: complete the
+category set — multiplayer, creative, spectator and debug get their
+own screen/command selection and purge semantics instead of folding
+into misc, the parsed status carries chatkey, and a 0.1.5 state.toml
+misc purge/exemption migrates by expanding to the five categories it
+covered; version 0.1.5 to 0.1.6.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit 52
+passed exit 0; clippy exit 0; fmt exit 0; build x2 byte-identical;
+`check` exit 0 naming 0.1.6/`11cd443`; `fits` `11cd443 made for` exit
+0. Package `keybindspurger.hmod` 48,634 B, sha256
+`ff43c69c293a9a794943c6869b57e04a7f391dcefd2e3a7a72dd8e8392a2954c`,
+10 entries, no packed `Cargo.lock`. Logs in `categories-slice-0.1.6/`
+(fresh `sdk-*.log` copies at the evidence top level).
+
+**In game (forwarded offscreen legs, pin 11cd443).** Same measured
+infrastructure limit as 0.1.3/0.1.4/0.1.5: the remote box cannot
+native-build (ALSA/udev dev files, no sudo), so the 0.1.6 export was
+built locally in a local slot lease (`launcher-build-local.log`
+reports `keybindspurger 0.1.6` on `11cd443`; that one lease ran with
+BUILD_LOCAL=1) and rsynced to the remote export dir, sha256 identical
+both sides (`horizon-client`
+`61560ea7dc45dc32ebed98f9cc2176ec9efc331922abe9eca70d82f483d24501`,
+`libkeybindspurger.so`
+`a994efc32628d771c17903220ad532fef80466df00ec3eb603b901cdc49cbd34`;
+see `rsync-sha.log`). Legs invoked from the port dir with the launcher
+env evaluated inside, BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0. Fresh parsed readbacks
+  `attackkey=key.mouse.left chatkey=key.keyboard.t`; parsed `ctl ui`
+  carries exactly one button per each of the eight category words.
+  Multiplayer leg, in order: after the carried legs leave purge-all on
+  with gameplay exempt (chat unbound), `reset-category multiplayer` ->
+  `chatkey=key.keyboard.t` with `attackkey=key.mouse.left`; open the
+  screen by command (K was unbound by purge-all, the documented 0.1.5
+  divergence), click the `multiplayer` widget ->
+  `category=multiplayer purged=-`; click `Purge all keybinds in this
+  category` -> `purged=multiplayer category=multiplayer
+  chatkey=key.keyboard.unknown` with `attackkey=key.mouse.left`
+  untouched; `reset-category multiplayer` -> `chatkey=key.keyboard.t`
+  restored. Quit+relaunch persistence carried in the same run now
+  reads the schema-2 config (`category_schema = 2`,
+  `exempt = ["gameplay", "multiplayer"]`) with `seen=0 blocked=0`.
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 at the harness's first
+  inversion (`FAIL: SELFTEST: purge-all correctly unbound key.attack
+  (attackkey=key.keyboard.unknown)`); the multiplayer leg carries its
+  own SELFTEST block asserting chat stayed bound.
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+Two harness defects of mine were caught and fixed against the running
+game before the green run, neither in the mod: the multiplayer leg
+first assumed chat was still bound although purge-all had unbound it,
+and it first reopened the screen with K although purge-all had
+unbound this port's own `open_screen` mapping (the 0.1.5 divergence).
+The leg now resets multiplayer first and opens by command.
+
+**Screenshot (vision, read back).**
+`categories-slice-0.1.6/categorywidget-after-multiplayer-purge.png`
+shows the `Purge keybinds` panel: green `category: multiplayer`, two
+rows of four category buttons (`movement | gameplay | inventory |
+misc` / `multiplayer | creative | spectator | debug`), the four jar
+action buttons, and the `config reloaded` notice.
+`categorywidget-after-gameplay-purge.png` shows the same panel with
+`category: gameplay` — agreeing with the parsed `ctl ui` labels and
+status tokens in the log. No visual highlight distinguishes the
+selected category button; the drawn `category:` line carries that
+state, as in earlier slices.
+
+**Coverage additions (parity rule).**
+
+| family | proof |
+|---|---|
+| eight category words | unit `category_words_cover_all_eight_controls_categories`, `the_category_widget_row_is_the_eight_category_words_in_order`; in game parsed `ctl ui` has exactly one button per word |
+| multiplayer classification + purge | unit `multiplayer_ids_classify_as_multiplayer_not_misc`, `multiplayer_purge_unbinds_chat_only_attack_and_movement_stay_bound`, `reset_multiplayer_restores_the_chat_default`; in game widget purge -> parsed `chatkey=key.keyboard.unknown` with `attackkey=key.mouse.left`, reset -> `chatkey=key.keyboard.t`; SELFTEST inversion EXIT:1; CONTROL EXIT:1 |
+| creative/spectator/debug | unit `creative_spectator_and_debug_ids_classify_to_their_own_category`, `creative_spectator_and_debug_purges_unbind_only_their_category`; in game widget presence (purge legs are the next slice) |
+| misc narrowed | unit `misc_is_narrowed_to_the_pins_misc_bindings` (incl. `toggleSpectatorShaderEffects` staying misc), `misc_purge_no_longer_swallows_the_folded_categories` |
+| 0.1.5 state migration | unit `a_legacy_misc_purge_expands_to_the_categories_it_covered`, `a_legacy_misc_exemption_expands_and_stays_exempt`, `a_schema2_misc_purge_reads_literally_without_expansion`, `a_legacy_state_without_misc_is_unchanged_by_migration` |
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows. Still `blocked(no-stable-mod-category-id)`:
+mod-owned bindings whose declared category is not misc (fallback
+`Misc`). Still `not ported`: the five access-widener fields. Nothing
+published by this slice; the orchestrator appends 0.1.6 to PR #1914.
+
+## Next slice
+
+**Family:** prove the remaining new categories in game. Creative,
+spectator and debug now classify and plan correctly in unit tests, but
+only multiplayer has an in-game purge leg; add parsed readback tokens
+for one representative binding per category (toolbar activator for
+creative, spectator hotbar for spectator, debug overlay for debug) and
+drive each through widget selection + purge-category + reset in the
+offscreen e2e.
+
+**Gap line:** §14 coverage table — creative/spectator/debug rows are
+unit-proven with the in-game purge legs explicitly deferred to this
+slice.
+
+**Why it fits the tier:** still client-ui/client on the mod's own
+screen; the enumeration and plan rules already carry these categories,
+only the parsed tokens and harness legs grow.
+
+**In-game assertion:** select `debug`, purge-category, assert the new
+parsed token reads `debugkey=key.keyboard.unknown` (default
+`key.keyboard.f3` for `key.debug.overlay`) while `chatkey=key.keyboard.t`
+and `attackkey=key.mouse.left` stay untouched; reset-category debug
+restores `debugkey=key.keyboard.f3`. Same shape for creative
+(`key.keyboard.c` default, `key.saveToolbarActivator`) and spectator
+(`key.mouse.middle` default, `key.spectatorHotbar`). SELFTEST asserting
+the debug binding survived its purge ends EXIT:1. The forwarded
+default/SELFTEST/CONTROL legs stay PASS / FAIL / FAIL.

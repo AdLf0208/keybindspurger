@@ -1,4 +1,4 @@
-//! KeybindsPurger for Horizon — slice 0.1.5 (real unbind).
+//! KeybindsPurger for Horizon — slice 0.1.6 (category completeness).
 //!
 //! The artefact (`KeybindsPurger-1.4.0-neoforge-1.21.1.jar`) is a client-only
 //! mod: four buttons on the Controls screen that unbind all key mappings, all
@@ -32,7 +32,9 @@ use mod_api::{
 use runtime::{Action, BindingInput, Category, MOD_ID, Purge, Rebind};
 
 const PANEL_WIDTH: f32 = 420.0;
-const PANEL_HEIGHT: f32 = 190.0;
+/// Title, a two-row eight-category widget row (slice 0.1.6), four action
+/// buttons and the notice line.
+const PANEL_HEIGHT: f32 = 216.0;
 const PANEL_PAD: f32 = 8.0;
 const TITLE_HEIGHT: f32 = 16.0;
 const BUTTON_HEIGHT: f32 = 22.0;
@@ -44,11 +46,11 @@ const LABEL_COLOUR: u32 = 0xFF_FF_FF_FF;
 const MUTED_COLOUR: u32 = 0xFF_B0_B0_B0;
 const ACTIVE_COLOUR: u32 = 0xFF_7F_FF_7F;
 
-/// The widgets: the four category-selection buttons (slice 0.1.3) above the
-/// four action buttons, in the jar's locale-file order.
+/// The widgets: the eight category-selection buttons (slice 0.1.3, completed
+/// in slice 0.1.6) above the four action buttons, in the jar's order.
 struct Screen {
     widgets: Widgets,
-    categories: [WidgetId; 4],
+    categories: [WidgetId; Category::ALL.len()],
     buttons: [WidgetId; 4],
 }
 
@@ -95,24 +97,12 @@ impl Mod {
             return;
         }
         let mut widgets = Widgets::new();
-        let categories = [
+        let categories = Category::ALL.map(|category| {
             widgets.add_button(Button::new(
                 [0.0; 4],
-                Text::literal(Category::Movement.widget_label()),
-            )),
-            widgets.add_button(Button::new(
-                [0.0; 4],
-                Text::literal(Category::Gameplay.widget_label()),
-            )),
-            widgets.add_button(Button::new(
-                [0.0; 4],
-                Text::literal(Category::Inventory.widget_label()),
-            )),
-            widgets.add_button(Button::new(
-                [0.0; 4],
-                Text::literal(Category::Misc.widget_label()),
-            )),
-        ];
+                Text::literal(category.widget_label()),
+            ))
+        });
         let buttons = [
             widgets.add_button(Button::new(
                 [0.0; 4],
@@ -298,14 +288,24 @@ impl Mod {
             line.push_str(&format!(" notice={notice}"));
         }
         drop(state);
-        // The parsed real-binding readback: what `key.attack` is bound to
-        // right now, read from the same enumeration the plans execute over.
-        let attack = Self::bindings(host)
-            .into_iter()
-            .find(|binding| binding.owner.is_empty() && binding.id == "key.attack")
-            .map(|binding| binding.key)
-            .unwrap_or_else(|| "-".to_owned());
-        line.push_str(&format!(" attackkey={attack}"));
+        // The parsed real-binding readbacks: what `key.attack` and
+        // `key.chat` are bound to right now, read from the same enumeration
+        // the plans execute over. `chatkey` is the multiplayer leg's parsed
+        // token (slice 0.1.6): a multiplayer purge must show it unbound
+        // while `attackkey` stays on its default.
+        let bindings = Self::bindings(host);
+        let key_of = |id: &str| {
+            bindings
+                .iter()
+                .find(|binding| binding.owner.is_empty() && binding.id == id)
+                .map(|binding| binding.key.as_str())
+                .unwrap_or("-")
+        };
+        line.push_str(&format!(
+            " attackkey={} chatkey={}",
+            key_of("key.attack"),
+            key_of("key.chat")
+        ));
         line
     }
 }
@@ -578,12 +578,18 @@ impl Hooks for Mod {
             false,
         );
         let row_y = frame[1] + PANEL_PAD + TITLE_HEIGHT * 2.0;
+        // Eight category words in two rows of four, so `multiplayer` and
+        // `spectator` stay legible at the panel width.
+        const CATEGORY_COLUMNS: usize = 4;
         let category_width =
-            (frame[2] - PANEL_PAD * 2.0 - BUTTON_GAP * 3.0) / Category::ALL.len() as f32;
+            (frame[2] - PANEL_PAD * 2.0 - BUTTON_GAP * (CATEGORY_COLUMNS - 1) as f32)
+                / CATEGORY_COLUMNS as f32;
         for (index, id) in screen.categories.iter().enumerate() {
             let rect = [
-                frame[0] + PANEL_PAD + index as f32 * (category_width + BUTTON_GAP),
-                row_y,
+                frame[0]
+                    + PANEL_PAD
+                    + (index % CATEGORY_COLUMNS) as f32 * (category_width + BUTTON_GAP),
+                row_y + (index / CATEGORY_COLUMNS) as f32 * (BUTTON_HEIGHT + BUTTON_GAP),
                 category_width,
                 BUTTON_HEIGHT,
             ];
@@ -591,10 +597,13 @@ impl Hooks for Mod {
                 button.rect = rect;
             }
         }
+        let category_rows = screen.categories.len().div_ceil(CATEGORY_COLUMNS) as f32;
         for (index, id) in screen.buttons.iter().enumerate() {
             let rect = [
                 frame[0] + PANEL_PAD,
-                row_y + BUTTON_HEIGHT + BUTTON_GAP + index as f32 * (BUTTON_HEIGHT + BUTTON_GAP),
+                row_y
+                    + category_rows * (BUTTON_HEIGHT + BUTTON_GAP)
+                    + index as f32 * (BUTTON_HEIGHT + BUTTON_GAP),
                 frame[2] - PANEL_PAD * 2.0,
                 BUTTON_HEIGHT,
             ];
