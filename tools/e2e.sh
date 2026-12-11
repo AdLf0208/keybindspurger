@@ -14,6 +14,12 @@
 #      our own counter, paired with the parsed seen/blocked counts;
 #   5. reset-category restores the attack, purge-category removes it again, and
 #      non-vanilla leaves the nine vanilla mappings alone.
+# Slice 0.1.5 adds the real-unbind readback: the parsed status carries
+# `attackkey=<current key of key.attack>` from the `all_keybinds()`
+# enumeration, so purge-all must show `key.keyboard.unknown` (the engine's
+# unbound name), a reset must show the default `key.mouse.left` again, and
+# the unbound state must survive a quit+relaunch on the same game folder
+# (the engine saved the settings; our state.toml counters stay 0).
 #
 # CONTROL=1 runs the same world on the unmodded game and must FAIL.
 # SELFTEST=1 asserts the impossible on the modded game and must FAIL.
@@ -126,6 +132,9 @@ fi
 
 has "$status" "all=0 purged=- nonvanilla=0 exempt=- category=movement seen=0 blocked=0 actions=0" \
     || fail "a fresh package did not report an empty purge: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "a fresh package did not report the default key.attack binding: $status"
+echo "fresh parsed readback: key.attack bound to its default key.mouse.left"
 
 say "the registered K key opens a screen with the jar's four button texts"
 ctl key k tap >/dev/null; ctl wait 3 >/dev/null
@@ -168,6 +177,16 @@ ctl click "$button_id" >/dev/null; ctl wait 3 >/dev/null
 status=$(line status); echo "status after the widget click: $status"
 has "$status" "all=1" || fail "the widget button did not purge all mappings: $status"
 has "$status" "actions=1" || fail "the button press was not counted: $status"
+say "real unbind: the widget purge-all rebound key.attack to the unbound name"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (key.attack stayed bound after purge-all)"
+    has "$status" "attackkey=key.mouse.left" \
+        || fail "SELFTEST: purge-all correctly unbound key.attack (attackkey=key.keyboard.unknown)"
+    fail "SELFTEST: key.attack wrongly stayed bound after purge-all"
+fi
+has "$status" "attackkey=key.keyboard.unknown" \
+    || fail "purge-all did not really unbind key.attack: $status"
+echo "parsed readback after purge-all: attackkey=key.keyboard.unknown (unbound)"
 
 say "category widgets: a movement selection leaves purged=-, gameplay purges gameplay only"
 ui=$(ctl ui)
@@ -223,6 +242,9 @@ reply=$(line category gameplay); echo "category: $reply"
 has "$reply" "category=gameplay" || fail "the category was not selected: $reply"
 reply=$(line reset-category gameplay); echo "reset: $reply"
 has "$reply" "exempt=gameplay" || fail "reset did not exempt gameplay: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category did not restore the default key.attack binding: $reply"
+echo "parsed readback after reset: attackkey=key.mouse.left (default restored)"
 setblock "$bx" "$by" "$bz"
 ctl break "$bx" "$by" "$bz" --timeout 8 >/dev/null 2>&1 || true
 reset_block=$(blockat "$bx" "$by" "$bz")
@@ -230,6 +252,9 @@ echo "block after the reset break: $reset_block"
 [ "$reset_block" != minecraft:dirt ] || fail "reset-category did not restore the attack: $reset_block"
 reply=$(line purge-category gameplay); echo "purge: $reply"
 has "$reply" "purged=gameplay" || fail "the category purge was not recorded: $reply"
+has "$reply" "attackkey=key.keyboard.unknown" \
+    || fail "the category purge did not really unbind key.attack: $reply"
+echo "parsed readback after the category purge: attackkey=key.keyboard.unknown"
 setblock "$bx" "$by" "$bz"
 ctl break "$bx" "$by" "$bz" --timeout 8 >/dev/null 2>&1 || true
 repurge_block=$(blockat "$bx" "$by" "$bz")
@@ -241,6 +266,9 @@ reply=$(line reset-category gameplay); echo "reset: $reply"
 has "$reply" "exempt=gameplay" || fail "the second reset did not restore gameplay: $reply"
 reply=$(line non-vanilla); echo "non-vanilla: $reply"
 has "$reply" "nonvanilla=1" || fail "the non-vanilla purge was not recorded: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "the non-vanilla purge wrongly unbound the vanilla key.attack: $reply"
+echo "parsed readback under non-vanilla: attackkey=key.mouse.left (vanilla untouched)"
 setblock "$bx" "$by" "$bz"
 ctl break "$bx" "$by" "$bz" --timeout 8 >/dev/null 2>&1 || true
 nonvanilla_block=$(blockat "$bx" "$by" "$bz")
@@ -271,6 +299,9 @@ reply=$(line reset-category gameplay); echo "reset before the persistence leg: $
 has "$reply" "exempt=gameplay" || fail "the pre-leg reset failed: $reply"
 reply=$(line purge-all); echo "purge-all: $reply"
 has "$reply" "all=1" || fail "purge-all was not applied: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "the exempt gameplay binding was wrongly unbound by purge-all: $reply"
+echo "parsed readback before the quit: attackkey=key.mouse.left (exempt gameplay stays bound)"
 # The purge is persisted as it happens; the file must say so before the quit.
 conf_after=$(cat "$CONF")
 echo "config after the purge:"
@@ -296,6 +327,9 @@ say "the restored rules still hold after the relaunch (exempt gameplay outranks 
 # `key.attack` is gameplay, and gameplay was exempted before the quit: the
 # restored exempt set must keep the attack working even though `all=1`.
 has "$restored" "exempt=gameplay" || fail "the exempt category did not survive the relaunch: $restored"
+has "$restored" "attackkey=key.mouse.left" \
+    || fail "the exempt key.attack binding did not survive the relaunch: $restored"
+echo "parsed readback after the relaunch: attackkey=key.mouse.left (exempt binding persisted)"
 read -r px2 py2 pz2 <<< "$(ctl state | jq -r '.player.position | join(" ")')"
 rx=$(python3 -c 'import math,sys;print(math.floor(float(sys.argv[1])))' "$px2")
 ry=$(python3 -c 'import math,sys;print(math.floor(float(sys.argv[1]))+1)' "$py2")
@@ -315,4 +349,54 @@ fi
 [ "$restored_block" != minecraft:dirt ] \
     || fail "the restored exempt category did not outrank purge-all after the relaunch: $restored_block"
 
-echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the four category words, selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; the unmodded control and the SELFTEST inversion fail"
+# ---- Slice 0.1.5: the real unbind itself persists across a quit+relaunch ----
+# Drop the gameplay exemption so the category purge really unbinds
+# key.attack, quit, and relaunch on the same folder: the engine saved the
+# settings, so the parsed readback must still show the unbound name while
+# our own counters restart at seen=0 blocked=0.
+say "real-unbind persistence: purge gameplay, quit, relaunch — key.attack stays unbound"
+reply=$(line purge-category gameplay); echo "purge before the second quit: $reply"
+has "$reply" "attackkey=key.keyboard.unknown" \
+    || fail "the gameplay purge did not unbind key.attack before the quit: $reply"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+cp "$SCRATCH/game/logs/latest.log" "$EV/e2e-0.1.5-second-launch.log" 2>/dev/null || true
+"$CTL" --socket "$SOCK" launch \
+    --game "$PLAY_GAME" --world KeybindsPurgerE2E --seed 20261125 --creative --offscreen --wait \
+    --game-dir "$SCRATCH/game" --resources "$RES" >/dev/null || fail "the third launch failed"
+ctl wait-ready 180 >/dev/null || fail "the second relaunched world never became ready"
+ctl look 0 0 >/dev/null
+
+restored2=$(line status); echo "status after the second relaunch: '$restored2'"
+has "$restored2" "attackkey=key.keyboard.unknown" \
+    || fail "key.attack did not stay unbound after the relaunch: $restored2"
+has "$restored2" "seen=0" || fail "the second relaunch invented presses: $restored2"
+has "$restored2" "blocked=0" || fail "the second relaunch invented blocked presses: $restored2"
+echo "parsed readback after the second relaunch: attackkey=key.keyboard.unknown (still unbound, counters 0)"
+
+read -r px3 py3 pz3 <<< "$(ctl state | jq -r '.player.position | join(" ")')"
+ux=$(python3 -c 'import math,sys;print(math.floor(float(sys.argv[1])))' "$px3")
+uy=$(python3 -c 'import math,sys;print(math.floor(float(sys.argv[1]))+1)' "$py3")
+uz=$(python3 -c 'import math,sys;print(math.floor(float(sys.argv[1]))-2)' "$pz3")
+ctl command "setblock $ux $((uy+1)) $uz minecraft:air" >/dev/null
+ctl wait 3 >/dev/null
+setblock "$ux" "$uy" "$uz"
+ctl break "$ux" "$uy" "$uz" --timeout 8 >/dev/null 2>&1 || true
+unbound_block=$(blockat "$ux" "$uy" "$uz")
+echo "block after the still-unbound break: $unbound_block"
+[ "$unbound_block" = minecraft:dirt ] \
+    || fail "the attack broke the block while key.attack was unbound after the relaunch: $unbound_block"
+
+say "reset after the relaunch restores the default binding and the break works"
+reply=$(line reset-category gameplay); echo "reset after the relaunch: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset after the relaunch did not restore key.attack: $reply"
+setblock "$ux" "$uy" "$uz"
+ctl break "$ux" "$uy" "$uz" --timeout 8 >/dev/null 2>&1 || true
+rebound_block=$(blockat "$ux" "$uy" "$uz")
+echo "block after the reset break: $rebound_block"
+[ "$rebound_block" != minecraft:dirt ] \
+    || fail "the restored default binding did not break the block: $rebound_block"
+echo "parsed readback after the post-relaunch reset: attackkey=key.mouse.left and the block broke"
+
+echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the four category words, selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); the unmodded control and the SELFTEST inversion fail"

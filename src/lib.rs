@@ -1,16 +1,21 @@
-//! KeybindsPurger for Horizon — slice 0.1.0.
+//! KeybindsPurger for Horizon — slice 0.1.5 (real unbind).
 //!
 //! The artefact (`KeybindsPurger-1.4.0-neoforge-1.21.1.jar`) is a client-only
 //! mod: four buttons on the Controls screen that unbind all key mappings, all
 //! mappings in a category, or all non-vanilla mappings, plus a button that
-//! restores a category. The pin cannot patch a vanilla screen or write a key
-//! code, so the port owns a screen with the jar's four button texts and applies
-//! the same rules at the cancellable `key_mapping_pre` hook: a purged mapping's
-//! physical press is dropped, which is the player-visible meaning of "unset".
-//! The semantic difference (Controls still shows the binding, and suppression
-//! lasts for the session) is recorded in `notes.md`. Every rule lives in
-//! [`runtime`] and is unit-tested without the game; this file reads the host,
-//! calls those rules and writes the result back as a parsed readout.
+//! restores a category. The pin cannot patch a vanilla screen, so the port
+//! owns a screen with the jar's four button texts. Since slice 0.1.5 the
+//! purge actions also perform the real rebind through `set_keybind` over
+//! the `all_keybinds()` enumeration (unbound = `key.keyboard.unknown`,
+//! reset = each registration's default; the engine saves the settings
+//! itself), and the cancellable `key_mapping_pre` / interaction hooks stay
+//! as the session guard that drops a purged mapping's press — the route an
+//! agent-driven `ctl break` takes, and the guard for any binding the
+//! enumeration could not reach. Every rule lives in [`runtime`] and is
+//! unit-tested without the game; this file reads the host, calls those
+//! rules, executes the rebind plan and writes the result back as a parsed
+//! readout. The remaining semantic differences (no vanilla-screen rows)
+//! are recorded in `notes.md`.
 pub mod runtime;
 
 use std::sync::{Mutex, MutexGuard};
@@ -24,7 +29,7 @@ use mod_api::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseDraggedPreEvent, ScreenRenderPostEvent, Text,
 };
-use runtime::{Action, Category, MOD_ID, Purge};
+use runtime::{Action, BindingInput, Category, MOD_ID, Purge, Rebind};
 
 const PANEL_WIDTH: f32 = 420.0;
 const PANEL_HEIGHT: f32 = 190.0;
@@ -52,6 +57,13 @@ struct State {
     purge: Purge,
     screen: Option<Screen>,
     notice: Option<String>,
+    /// Rebinds planned on a `&dyn ClientHost` path (a widget press cannot
+    /// call `set_keybind`), drained by the next `client_tick_post`.
+    pending: Vec<Rebind>,
+    /// A config restore asked for the unbind plan to be re-applied against
+    /// the live bindings on the next tick (the game persists bindings
+    /// itself; this only re-asserts the restored rules).
+    reapply: bool,
 }
 
 #[derive(Default)]
@@ -179,17 +191,62 @@ impl Mod {
             state.purge.apply(action, category);
             state.notice = Some(format!("{} [{}]", action.label(), category.as_str()));
             drop(state);
+            // A widget press holds only `&dyn ClientHost`, which cannot
+            // `set_keybind`: plan the real rebinds now and let the next
+            // client tick execute them.
+            let plan = self.plan(host, action, category);
+            self.state().pending.extend(plan);
             // The purge is written as it happens, so a quit keeps it.
             self.persist(host);
         }
     }
 
-    fn apply(&self, host: &dyn ClientHost, action: Action, category: Category) {
+    /// The enumerated bindings, copied into the pure plan's input shape.
+    fn bindings(host: &dyn ClientHost) -> Vec<BindingInput> {
+        host.all_keybinds()
+            .into_iter()
+            .map(|bind| {
+                let category = runtime::binding_category(&bind.owner, &bind.id);
+                BindingInput {
+                    owner: bind.owner,
+                    id: bind.id,
+                    key: bind.key,
+                    modifiers: bind.modifiers,
+                    default_key: bind.default_key,
+                    default_modifiers: bind.default_modifiers,
+                    category,
+                }
+            })
+            .collect()
+    }
+
+    /// Execute a rebind plan through the host. `set_keybind` refuses an
+    /// unknown owner/id or an invalid key name by returning `false`; the
+    /// plan only ever names enumerated bindings and valid key names, so a
+    /// refusal here means the live table changed under us and the session
+    /// suppression guard still covers it.
+    fn execute(host: &mut dyn ClientHost, plan: &[Rebind]) {
+        for rebind in plan {
+            host.set_keybind(&rebind.owner, &rebind.id, &rebind.key, rebind.modifiers);
+        }
+    }
+
+    /// The rebinds `action` performs under the state as it now stands.
+    fn plan(&self, host: &dyn ClientHost, action: Action, category: Category) -> Vec<Rebind> {
+        let purge = self.state().purge.clone();
+        purge.plan_for(action, category, &Self::bindings(host))
+    }
+
+    /// Command path: the host is `&mut`, so the real rebinds run at once,
+    /// before the parsed reply reads the binding back.
+    fn apply(&self, host: &mut dyn ClientHost, action: Action, category: Category) {
         {
             let mut state = self.state();
             state.purge.apply(action, category);
             state.notice = Some(format!("{} [{}]", action.label(), category.as_str()));
         }
+        let plan = self.plan(host, action, category);
+        Self::execute(host, &plan);
         self.persist(host);
     }
 
@@ -223,6 +280,10 @@ impl Mod {
                 state.purge = purge;
                 // The counters belong to this session, so a restore keeps them.
                 state.purge.adopt_counters(seen, blocked, actions, last);
+                // Re-assert the restored rules against the live bindings on
+                // the next tick: the game persisted the bindings itself,
+                // but a hand-edited options file must not silently un-purge.
+                state.reapply = true;
             }
             Err(error) => {
                 self.state().notice = Some(format!("config not loaded: {error}"));
@@ -230,12 +291,21 @@ impl Mod {
         }
     }
 
-    fn status(&self) -> String {
+    fn status(&self, host: &dyn ClientHost) -> String {
         let state = self.state();
         let mut line = state.purge.status_line();
         if let Some(notice) = state.notice.as_deref() {
             line.push_str(&format!(" notice={notice}"));
         }
+        drop(state);
+        // The parsed real-binding readback: what `key.attack` is bound to
+        // right now, read from the same enumeration the plans execute over.
+        let attack = Self::bindings(host)
+            .into_iter()
+            .find(|binding| binding.owner.is_empty() && binding.id == "key.attack")
+            .map(|binding| binding.key)
+            .unwrap_or_else(|| "-".to_owned());
+        line.push_str(&format!(" attackkey={attack}"));
         line
     }
 }
@@ -284,14 +354,28 @@ impl Hooks for Mod {
     /// The registered key's click opens the purge screen (`ctl key k tap` takes
     /// the same control-socket route as a window key).
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        // Widget presses planned rebinds they could not execute (`&dyn`
+        // host); run them now, then any re-apply a config restore asked
+        // for. Both are idempotent against the live enumeration.
+        let pending = std::mem::take(&mut self.state().pending);
+        Self::execute(host, &pending);
+        if self.state().reapply {
+            self.state().reapply = false;
+            let purge = self.state().purge.clone();
+            let plan = purge.unbind_plan(&Self::bindings(host));
+            Self::execute(host, &plan);
+        }
         if host.consume_click(MOD_ID, runtime::OPEN_SCREEN_ID) {
             self.open(host);
         }
     }
 
-    /// This is the closest supported API to the jar's `setKeyCode(NONE)`: it
-    /// drops a physical press for a purged mapping before the game acts on it.
-    /// The SDK has no key-code write, so Controls still lists the binding.
+    /// The jar's `setKeyCode(NONE)` is now a real `set_keybind` rebind
+    /// (slice 0.1.5, planned in [`runtime`] and executed by `apply` /
+    /// the tick drain). This hook stays as the session guard: it drops a
+    /// physical press for a currently-purged mapping before the game acts
+    /// on it, which also covers any binding the enumeration could not
+    /// reach. Controls shows the real binding either way.
     fn key_mapping_pre(&self, _: &mut dyn ClientHost, event: &mut KeyMappingPreEvent<'_>) -> Flow {
         if self.state().purge.observe(event.mapping, event.pressed) {
             Flow::Cancel
@@ -302,8 +386,9 @@ impl Hooks for Mod {
 
     /// The interaction hook is the second cancellable key surface at the pin
     /// (attack / use / pick block). It is what an agent-driven `ctl break` goes
-    /// through, so a purged attack is provable in game even where the game does
-    /// not dispatch `key_mapping_pre` for a control-socket key.
+    /// through — a synthetic click that reaches the action even when
+    /// `key.attack` is really unbound — so the session guard here is what
+    /// keeps a purged attack dropped on that route too.
     fn interaction_key_mapping_triggered(
         &self,
         _: &mut dyn ClientHost,
@@ -336,7 +421,10 @@ impl Hooks for Mod {
         match action.as_str() {
             "open" => self.open(host),
             "close" => host.mod_screen_close(MOD_ID),
-            "status" => Self::say(host, self.status()),
+            "status" => {
+                let line = self.status(host);
+                Self::say(host, line);
+            }
             "category" => {
                 self.state().purge.set_category(category);
                 self.persist(host);
@@ -348,7 +436,8 @@ impl Hooks for Mod {
             other => match Action::parse(other) {
                 Some(applied) => {
                     self.apply(host, applied, category);
-                    Self::say(host, self.status());
+                    let line = self.status(host);
+                    Self::say(host, line);
                 }
                 None => Self::say(
                     host,

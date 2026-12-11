@@ -145,8 +145,10 @@ widener are internally consistent at this version.
 
 ## 6. Gaps
 
-- `blocked(no-mapping-write)`: the pin cannot write a key code or persist a
-  config; suppression is session-scoped.
+- ~~`blocked(no-mapping-write)`~~ — **lifted at pin `11cd443` and closed in
+  slice 0.1.5 (§13)**: `set_keybind` + `all_keybinds()` exist, the purge
+  actions really unbind, and the engine itself persists the bindings. The
+  session suppression remains only as a guard (see §13).
 - `not ported`: vanilla-screen mixins, per-category row buttons, the five
   access-widener fields, icon packaging.
 - **Measured gap:** `key_mapping_pre` is implemented but was not dispatched by
@@ -648,3 +650,172 @@ restores the default key and the break works again. SELFTEST asserting
 the binding survived the reset ends EXIT:1. The forwarded default,
 SELFTEST and CONTROL legs stay PASS / FAIL / FAIL as the harness
 defines them.
+
+## 13. Slice 0.1.5 — real unbind through `set_keybind` (2026-12-11, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family (the 0.1.4 next slice, done).** Replace/augment the session
+suppression fallback (sections 2 and 4) with an actual rebind of each
+purged mapping, enumerate with `all_keybinds()`, and restore defaults on
+reset. The vanilla Controls row stays
+`blocked(no-controls-row-surface)` (re-checked only at a new pin; not
+reopened).
+
+**Gate first (`realunbind-slice-0.1.5/gate-set-keybind.log`).** At pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` the SDK trait carries
+`all_keybinds()` and `set_keybind(owner, id, key, modifiers) -> bool`
+(`client_input.rs:52,58`, "saves settings, and syncs live bindings").
+Semantics re-derived from the pin source, not guessed:
+
+- **Unbound key name:** `key.keyboard.unknown` — the engine validity
+  check special-cases it (`client_input_reads.rs:181` in the pin
+  checkout), it is the default of vanilla's own unbound mappings, and
+  Controls displays it as None.
+- **Modifiers:** vanilla bindings always carry 0 (the owner-empty branch
+  ignores the argument); mod-owner bindings are masked to `0b0111`
+  (1 shift, 2 ctrl, 4 alt) engine-side. The plan passes 0 for an unbind
+  and each registration's `default_modifiers` for a reset.
+- **Reset route:** `set_keybind(owner, id, default_key,
+  default_modifiers)` from the same enumeration (`RegisteredKeyBind`
+  carries current and default key/modifiers); for a mod owner the engine
+  clears its override map when the pair equals the default.
+- **Persistence owner:** the game. `set_keybind` saves the settings
+  itself (`client_input_reads.rs:65-67`), so bindings survive a relaunch
+  without this port doing anything; our `state.toml` remains the rule
+  record, and a restore re-applies the unbind plan on the next tick so a
+  hand-edited options file cannot silently un-purge.
+
+**Pure rules (`src/runtime.rs`, TDD red first).** Red: 34 compile
+errors, exit 101 (`test-red.log`: no `UNBOUND_KEY`, `BindingInput`,
+`Rebind`, `is_vanilla_binding`, `binding_category`, `unbind_plan`,
+`reset_plan`, `plan_for`). Green: 39 passed (29 existing + 10 new:
+`the_unbound_key_is_the_engines_unknown_name`,
+`purge_all_plan_unbinds_every_enumerated_binding`,
+`category_purge_plan_unbinds_only_that_category`,
+`reset_plan_restores_each_bindings_default_key_and_modifiers`,
+`an_exempt_category_is_never_unbound_and_unbound_bindings_are_skipped`,
+`non_vanilla_plan_unbinds_mod_and_horizon_bindings_not_vanilla`,
+`binding_category_uses_the_real_vanilla_ids`,
+`vanilla_binding_ids_cover_the_mappings_table`,
+`a_restored_purge_state_still_plans_the_real_unbind`,
+`plan_for_routes_purge_actions_to_unbind_and_reset_to_defaults`).
+`blocks()` now delegates to `blocks_binding(category, vanilla)` so the
+hook guard and the real-unbind plan apply one rule. Two corrections rode
+along, both measured against the pin's `MAPPINGS` table: the vanilla set
+is the full 62-id table (so `key.chat` is vanilla and a non-vanilla
+purge leaves it alone — section 4 deviation 4 is closed), and
+`Category::of` now matches the real ids `key.pickItem` /
+`key.swapOffhand` alongside the old snake-case guesses.
+
+**Glue (`src/lib.rs`).** The command path holds `&mut dyn ClientHost`,
+so it executes the plan immediately, before its parsed reply. A widget
+press holds only `&dyn ClientHost`, which cannot call `set_keybind`, so
+it plans and queues; `client_tick_post` drains the queue (and any
+restore re-apply) on the next tick. `status` appends the parsed
+readback `attackkey=<current key of key.attack>` from the same
+enumeration. The suppression hooks stay, deliberately: a `ctl break`
+is a synthetic click that reaches the interaction hook even when
+`key.attack` is really unbound, and the goalposts of earlier slices
+assert on those counters. Divergence from the jar, stated plainly:
+purge-all also unbinds this port's own `open_screen` mapping (the jar
+registers no key of its own, so there is no upstream counterpart); the
+`/keybindspurger open` command still opens the screen.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit 39
+passed exit 0; clippy exit 0; fmt exit 0; build x2 byte-identical;
+`check` exit 0 naming 0.1.5/`11cd443`; `fits` `11cd443 made for` exit
+0; `verify-sdk-package.py` 1/1 exit 0. Package `keybindspurger.hmod`
+45,898 B, sha256
+`4d2d3c8b7b77d2b91c7a7d7b72869c19d9386808374a8e7a23b27b95b3fcb307`,
+10 entries, no packed `Cargo.lock`. Logs in `realunbind-slice-0.1.5/`
+(fresh `sdk-*.log` copies at the evidence top level).
+
+**In game (forwarded offscreen legs, pin 11cd443).** Same measured
+infrastructure limit as 0.1.3/0.1.4: the remote box cannot native-build
+(ALSA/udev dev files, no sudo), so the 0.1.5 export was built locally
+in a local slot lease (`launcher-build-local.log` reports
+`keybindspurger 0.1.5` on `11cd443`; that one lease ran with
+BUILD_LOCAL=1) and rsynced to the remote export dir, sha256 identical
+both sides (`horizon-client`
+`61560ea7dc45dc32ebed98f9cc2176ec9efc331922abe9eca70d82f483d24501`,
+`libkeybindspurger.so`
+`0b001c4a19c96cc985bfde4c7a5bca7e52bd38be34f34b82f1e0f9077fefee6f`; see
+`rsync-sha.log`). Legs invoked from the port dir with the launcher env
+evaluated inside, BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0. Parsed readbacks, in
+  order: fresh `attackkey=key.mouse.left`; widget purge-all ->
+  `attackkey=key.keyboard.unknown`; reset-category gameplay ->
+  `attackkey=key.mouse.left` and the break works; purge-category
+  gameplay -> `attackkey=key.keyboard.unknown`; non-vanilla ->
+  `attackkey=key.mouse.left` (vanilla untouched) and the break works.
+  Persistence: the exempt-gameplay binding survives the first relaunch
+  (`seen=0 blocked=0`, `attackkey=key.mouse.left`); then gameplay is
+  purge-category-unbound, quit, relaunch on the same folder -> still
+  `attackkey=key.keyboard.unknown` with `seen=0 blocked=0`, the break
+  leaves the dirt, and a reset restores `key.mouse.left` so the break
+  works again. Carried legs green in the same run: category widgets,
+  widget purge-all, command reset/purge-category, non-vanilla.
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 at the new unbound
+  assertion (`FAIL: SELFTEST: purge-all correctly unbound key.attack
+  (attackkey=key.keyboard.unknown)`).
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+**Screenshot (vision, read back).**
+`realunbind-slice-0.1.5/categorywidget-after-gameplay-purge.png` shows
+the `Purge keybinds` panel: green `category: gameplay`, the four
+category buttons, the four jar action buttons, notice `config
+reloaded` — agreeing with the parsed status lines.
+
+**Coverage additions (parity rule).**
+
+| family | proof |
+|---|---|
+| purge-all real unbind | unit `purge_all_plan_unbinds_every_enumerated_binding`; in game widget purge-all -> parsed `attackkey=key.keyboard.unknown` |
+| category purge real unbind | unit `category_purge_plan_unbinds_only_that_category`; in game purge-category gameplay -> `attackkey=key.keyboard.unknown`, movement untouched by the same legs |
+| reset restores defaults | unit `reset_plan_restores_each_bindings_default_key_and_modifiers`; in game reset -> `attackkey=key.mouse.left` and the following `ctl break` breaks the dirt |
+| non-vanilla enumeration | unit `non_vanilla_plan_unbinds_mod_and_horizon_bindings_not_vanilla` (mod-owned and Horizon built-ins unbound, vanilla kept); in game non-vanilla -> `attackkey=key.mouse.left` |
+| unbind persists across a relaunch | unit `a_restored_purge_state_still_plans_the_real_unbind`; in game second quit+relaunch on the same folder -> `attackkey=key.keyboard.unknown` with `seen=0 blocked=0`, break leaves the dirt, reset restores and the break works |
+| modifiers encoding | gate log (engine masks mod owners to 0b0111, vanilla always 0); unit reset carries `default_modifiers` |
+| exempt category never unbound | unit `an_exempt_category_is_never_unbound_and_unbound_bindings_are_skipped`; in game purge-all after a gameplay reset reads `attackkey=key.mouse.left` before and after the relaunch |
+
+Changelog 0.1.5: purge now really unbinds through set_keybind over the
+all_keybinds enumeration (covered mappings go to
+key.keyboard.unknown, reset-category restores each registration
+default, and the parsed status carries attackkey=<current key.attack
+binding>); the session suppression guard stays for the synthetic break
+route; version 0.1.4 to 0.1.5.
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows. Still `not ported`: the five access-widener fields.
+Nothing published by this slice; the orchestrator appends 0.1.5 to
+PR #1914.
+
+## Next slice
+
+**Family:** category completeness. The port resolves bindings into the
+four category words it started with, so the vanilla multiplayer,
+creative, spectator and debug mappings fold into `misc` (the four-word
+adaptation of sections 1 and 4, kept by §13's resolved
+`binding_category`: `binding_category("", "key.chat")` is Misc today).
+The jar's buttons sit on every Controls category entry, so
+extend the port's own screen (and command words) with those four
+categories instead of folding them.
+
+**Gap line:** §13's classifier deviation (four-category fold) and §4
+deviation 3's adapted category selection.
+
+**Why it fits the tier:** still client-ui/client on the mod's own
+screen; the enumeration already carries each binding's real Controls
+category label, and the pure plan rules are category-parameterised —
+only `Category::of` / `binding_category`, the widget row and the
+`category` parser grow.
+
+**In-game assertion:** select `multiplayer`, purge-category, and assert
+a new parsed readback token (`chatkey=key.keyboard.unknown`, fed by the
+same enumeration) while `attackkey=key.mouse.left` is untouched; reset
+multiplayer restores `chatkey=key.keyboard.t` and the movement/attack
+breaks still work. SELFTEST asserting the chat binding survived the
+multiplayer purge ends EXIT:1. The forwarded default/SELFTEST/CONTROL
+legs stay PASS / FAIL / FAIL.

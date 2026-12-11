@@ -1,6 +1,6 @@
 id = "keybindspurger"
 name = "KeybindsPurger"
-version = "0.1.4"
+version = "0.1.5"
 description = """Purge or reset keybindings from a client screen: unbind every mapping, every mapping in a category, or every non-vanilla mapping, and restore a category again."""
 authors = ["ZedDevStuff (original mod), AdLf0208 (Rust port)"]
 api = "0.2"

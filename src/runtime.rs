@@ -184,8 +184,10 @@ impl Category {
         match mapping {
             "key.forward" | "key.left" | "key.back" | "key.right" | "key.jump" | "key.sneak"
             | "key.sprint" => Self::Movement,
-            "key.attack" | "key.use" | "key.pick_item" => Self::Gameplay,
-            "key.inventory" | "key.swap_offhand" | "key.drop" => Self::Inventory,
+            "key.attack" | "key.use" | "key.pickItem" | "key.pick_item" => Self::Gameplay,
+            "key.inventory" | "key.swapOffhand" | "key.swap_offhand" | "key.drop" => {
+                Self::Inventory
+            }
             _ if mapping.starts_with("key.hotbar.") => Self::Inventory,
             _ => Self::Misc,
         }
@@ -215,9 +217,13 @@ impl Action {
     }
 }
 
-/// Whether a mapping is one of the nine vanilla mappings the pin exposes.
+/// Whether a mapping is one of the vanilla mappings the pin exposes. Since
+/// slice 0.1.5 this covers the full enumerated vanilla table
+/// ([`VANILLA_BINDING_IDS`]), not only the nine gameplay mappings the
+/// `mapping()` read answered for: `key.chat` is vanilla and a
+/// non-vanilla purge must leave it alone.
 pub fn is_vanilla(mapping: &str) -> bool {
-    VANILLA_MAPPINGS.contains(&mapping)
+    VANILLA_BINDING_IDS.contains(&mapping)
 }
 
 impl Purge {
@@ -271,14 +277,21 @@ impl Purge {
     /// category wins over every other rule, which is how a reset restores a
     /// category even after "purge all" was pressed.
     pub fn blocks(&self, mapping: &str) -> bool {
-        let category = Category::of(mapping);
+        self.blocks_binding(Category::of(mapping), is_vanilla(mapping))
+    }
+
+    /// The purge rule over one enumerated binding's resolved category and
+    /// vanilla-ness: the same rule [`Purge::blocks`] applies to a hook
+    /// event, stated for a binding so the real-unbind plan and the session
+    /// suppression guard can never disagree.
+    pub fn blocks_binding(&self, category: Category, vanilla: bool) -> bool {
         if self.exempt.contains(&category) {
             return false;
         }
         if self.all || self.purged.contains(&category) {
             return true;
         }
-        self.non_vanilla && !is_vanilla(mapping)
+        self.non_vanilla && !vanilla
     }
 
     /// Observe one key event. Releases are never cancelled (the game ignores a
@@ -774,5 +787,400 @@ mod category_widget_tests {
         assert!(purge.select_category_widget("gameplay"));
         let back = Purge::from_config(&purge.to_config()).expect("parses");
         assert_eq!(back.category(), Category::Gameplay);
+    }
+}
+
+// ---- Slice 0.1.5: real unbind plans over the enumerated bindings ----
+
+#[cfg(test)]
+mod real_unbind_tests {
+    use super::*;
+
+    fn binding(owner: &str, id: &str, key: &str, default_key: &str) -> BindingInput {
+        BindingInput {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            key: key.to_owned(),
+            modifiers: 0,
+            default_key: default_key.to_owned(),
+            default_modifiers: 0,
+            category: binding_category(owner, id),
+        }
+    }
+
+    fn unbind(owner: &str, id: &str) -> Rebind {
+        Rebind {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            key: UNBOUND_KEY.to_owned(),
+            modifiers: 0,
+        }
+    }
+
+    fn sample() -> Vec<BindingInput> {
+        vec![
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+            binding("", "key.forward", "key.keyboard.w", "key.keyboard.w"),
+            binding("", "key.jump", "key.keyboard.space", "key.keyboard.space"),
+            binding(
+                "keybindspurger",
+                "open_screen",
+                "key.keyboard.k",
+                "key.keyboard.k",
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_unbound_key_is_the_engines_unknown_name() {
+        assert_eq!(UNBOUND_KEY, "key.keyboard.unknown");
+    }
+
+    #[test]
+    fn purge_all_plan_unbinds_every_enumerated_binding() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        let plan = purge.unbind_plan(&sample());
+        assert_eq!(
+            plan,
+            vec![
+                unbind("", "key.attack"),
+                unbind("", "key.forward"),
+                unbind("", "key.jump"),
+                unbind("keybindspurger", "open_screen"),
+            ]
+        );
+    }
+
+    #[test]
+    fn category_purge_plan_unbinds_only_that_category() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeCategory, Category::Gameplay);
+        let plan = purge.unbind_plan(&sample());
+        assert_eq!(plan, vec![unbind("", "key.attack")]);
+    }
+
+    #[test]
+    fn reset_plan_restores_each_bindings_default_key_and_modifiers() {
+        let mut mod_binding = binding("demo", "sort", "key.keyboard.g", "key.keyboard.r");
+        mod_binding.modifiers = 1;
+        let mut attack = binding("", "key.attack", UNBOUND_KEY, "key.mouse.left");
+        attack.key = UNBOUND_KEY.to_owned();
+        let bindings = vec![attack, mod_binding];
+        let purge = Purge::new();
+        let plan = purge.reset_plan(Category::Misc, &bindings);
+        assert_eq!(
+            plan,
+            vec![Rebind {
+                owner: "demo".to_owned(),
+                id: "sort".to_owned(),
+                key: "key.keyboard.r".to_owned(),
+                modifiers: 0,
+            }]
+        );
+        let plan = purge.reset_plan(Category::Gameplay, &bindings);
+        assert_eq!(
+            plan,
+            vec![Rebind {
+                owner: String::new(),
+                id: "key.attack".to_owned(),
+                key: "key.mouse.left".to_owned(),
+                modifiers: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn an_exempt_category_is_never_unbound_and_unbound_bindings_are_skipped() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        purge.apply(Action::ResetCategory, Category::Gameplay);
+        let bindings = vec![
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+            binding("", "key.jump", UNBOUND_KEY, "key.keyboard.space"),
+        ];
+        let plan = purge.unbind_plan(&bindings);
+        assert!(
+            plan.is_empty(),
+            "exempt gameplay and the already-unbound jump must be skipped: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn non_vanilla_plan_unbinds_mod_and_horizon_bindings_not_vanilla() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeNonVanilla, Category::Misc);
+        let bindings = vec![
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+            binding("", "key.emote", "key.keyboard.b", "key.keyboard.b"),
+            binding("demo", "sort", "key.keyboard.r", "key.keyboard.r"),
+        ];
+        let plan = purge.unbind_plan(&bindings);
+        assert_eq!(
+            plan,
+            vec![unbind("", "key.emote"), unbind("demo", "sort")],
+            "vanilla key.attack must stay bound under a non-vanilla purge"
+        );
+    }
+
+    #[test]
+    fn binding_category_uses_the_real_vanilla_ids() {
+        assert_eq!(binding_category("", "key.pickItem"), Category::Gameplay);
+        assert_eq!(binding_category("", "key.swapOffhand"), Category::Inventory);
+        assert_eq!(binding_category("", "key.hotbar.1"), Category::Inventory);
+        assert_eq!(binding_category("", "key.jump"), Category::Movement);
+        assert_eq!(binding_category("demo", "jump"), Category::Misc);
+        assert_eq!(Category::of("key.pickItem"), Category::Gameplay);
+        assert_eq!(Category::of("key.swapOffhand"), Category::Inventory);
+    }
+
+    #[test]
+    fn vanilla_binding_ids_cover_the_mappings_table() {
+        assert_eq!(VANILLA_BINDING_IDS.len(), 62);
+        assert!(is_vanilla_binding("", "key.attack"));
+        assert!(is_vanilla_binding("", "key.pickItem"));
+        assert!(!is_vanilla_binding("", "key.emote"));
+        assert!(!is_vanilla_binding("demo", "sort"));
+    }
+
+    #[test]
+    fn a_restored_purge_state_still_plans_the_real_unbind() {
+        let mut purge = Purge::new();
+        purge.apply(Action::PurgeAll, Category::Movement);
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        let plan = back.unbind_plan(&sample());
+        assert!(
+            plan.contains(&unbind("", "key.attack")),
+            "the re-apply on load must plan key.attack: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn plan_for_routes_purge_actions_to_unbind_and_reset_to_defaults() {
+        let mut purge = Purge::new();
+        purge.apply(Action::ResetCategory, Category::Gameplay);
+        let bindings = vec![binding("", "key.attack", UNBOUND_KEY, "key.mouse.left")];
+        assert!(
+            purge
+                .plan_for(Action::PurgeAll, Category::Gameplay, &bindings)
+                .is_empty()
+        );
+        let plan = purge.plan_for(Action::ResetCategory, Category::Gameplay, &bindings);
+        assert_eq!(
+            plan,
+            vec![Rebind {
+                owner: String::new(),
+                id: "key.attack".to_owned(),
+                key: "key.mouse.left".to_owned(),
+                modifiers: 0,
+            }]
+        );
+    }
+}
+
+// ---- Slice 0.1.5: real unbind through `set_keybind` (pin 11cd443) ----
+//
+// Gate (evidence `realunbind-slice-0.1.5/gate-set-keybind.log`): the SDK
+// carries `ClientInputClientHost::set_keybind(owner, id, key, modifiers)`
+// and `all_keybinds()` (`client_input.rs:52,58`). The engine accepts
+// `key.keyboard.unknown` as a valid key explicitly
+// (`client_input_reads.rs:181`, the same name vanilla's own unbound
+// mappings default to), masks mod-owner modifiers to `0b0111`
+// (1 shift, 2 ctrl, 4 alt; vanilla modifiers are always 0), and
+// `set_keybind` itself saves the settings and syncs the live bindings
+// (`client_input_reads.rs:65-67`), so the game — not this port — owns
+// binding persistence. Reset is the same call with each registration's
+// `default_key` / `default_modifiers` from the enumeration. The rules
+// below decide, over an enumerated binding list, exactly which rebinds
+// one action performs; the glue only executes them.
+
+/// The key name that means "unbound" at this pin: the engine's validity
+/// check special-cases it, and Controls displays it as "None".
+pub const UNBOUND_KEY: &str = "key.keyboard.unknown";
+
+/// The 62 vanilla mapping ids in the pin's `MAPPINGS` table
+/// (`horizon-client-input/src/keybinds.rs:9-76` at `11cd443`), in table
+/// order. A binding is vanilla exactly when its owner is empty and its id
+/// is in this list; Horizon built-ins (`key.emote`, `key.fullbright`, the
+/// sort/editor keys) and mod-owned bindings are not.
+pub const VANILLA_BINDING_IDS: [&str; 62] = [
+    "key.attack",
+    "key.use",
+    "key.forward",
+    "key.left",
+    "key.back",
+    "key.right",
+    "key.jump",
+    "key.sneak",
+    "key.sprint",
+    "key.drop",
+    "key.inventory",
+    "key.chat",
+    "key.playerlist",
+    "key.pickItem",
+    "key.command",
+    "key.friends",
+    "key.socialInteractions",
+    "key.toggleGui",
+    "key.toggleSpectatorShaderEffects",
+    "key.screenshot",
+    "key.togglePerspective",
+    "key.smoothCamera",
+    "key.fullscreen",
+    "key.spectatorOutlines",
+    "key.spectatorHotbar",
+    "key.swapOffhand",
+    "key.saveToolbarActivator",
+    "key.loadToolbarActivator",
+    "key.advancements",
+    "key.quickActions",
+    "key.debug.overlay",
+    "key.debug.modifier",
+    "key.hotbar.1",
+    "key.hotbar.2",
+    "key.hotbar.3",
+    "key.hotbar.4",
+    "key.hotbar.5",
+    "key.hotbar.6",
+    "key.hotbar.7",
+    "key.hotbar.8",
+    "key.hotbar.9",
+    "key.debug.reloadChunk",
+    "key.debug.showHitboxes",
+    "key.debug.clearChat",
+    "key.debug.crash",
+    "key.debug.showChunkBorders",
+    "key.debug.showAdvancedTooltips",
+    "key.debug.copyRecreateCommand",
+    "key.debug.spectate",
+    "key.debug.switchGameMode",
+    "key.debug.debugOptions",
+    "key.debug.focusPause",
+    "key.debug.dumpDynamicTextures",
+    "key.debug.reloadResourcePacks",
+    "key.debug.profiling",
+    "key.debug.copyLocation",
+    "key.debug.dumpVersion",
+    "key.debug.profilingChart",
+    "key.debug.fpsCharts",
+    "key.debug.networkCharts",
+    "key.debug.lightmapTexture",
+    "key.debug.improvedTransparency",
+];
+
+/// Whether one enumerated binding is a vanilla Minecraft mapping: empty
+/// owner (the `set_keybind` convention for Vanilla/Horizon ids) and an id
+/// in the vanilla table.
+pub fn is_vanilla_binding(owner: &str, id: &str) -> bool {
+    owner.is_empty() && VANILLA_BINDING_IDS.contains(&id)
+}
+
+/// The Controls category one enumerated binding belongs to. Vanilla and
+/// Horizon bindings classify by their id; a mod-owned binding has no
+/// declared category the port can read, so it falls in `Misc` — the same
+/// rule [`Category::of`] applies to a hook-reported mod mapping.
+pub fn binding_category(owner: &str, id: &str) -> Category {
+    if owner.is_empty() {
+        Category::of(id)
+    } else {
+        Category::Misc
+    }
+}
+
+/// One enumerated binding, copied out of the host's `all_keybinds()` so
+/// the plan rules stay pure: who owns it, what it is bound to now, what
+/// its registration default is, and the category it resolved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingInput {
+    /// Owner mod id (`""` for Vanilla/Horizon ids) — the `set_keybind` owner.
+    pub owner: String,
+    /// Binding id (`key.attack` for vanilla, the registration id for a mod).
+    pub id: String,
+    /// Currently bound key name.
+    pub key: String,
+    /// Currently held modifier bitmask (1 shift, 2 ctrl, 4 alt).
+    pub modifiers: u32,
+    /// The registration's default key name.
+    pub default_key: String,
+    /// The registration's default modifier bitmask.
+    pub default_modifiers: u32,
+    /// The category this binding resolved to ([`binding_category`]).
+    pub category: Category,
+}
+
+/// One `set_keybind(owner, id, key, modifiers)` call the glue must make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rebind {
+    /// Owner mod id (`""` for Vanilla/Horizon ids).
+    pub owner: String,
+    /// Binding id.
+    pub id: String,
+    /// Key name to bind (the default on a reset, [`UNBOUND_KEY`] on a purge).
+    pub key: String,
+    /// Modifier bitmask to bind with.
+    pub modifiers: u32,
+}
+
+impl Purge {
+    /// The real unbinds this state calls for over the enumerated bindings:
+    /// every binding the purge rule covers ([`Purge::blocks_binding`])
+    /// that is not already unbound, rebound to [`UNBOUND_KEY`] with no
+    /// modifiers. An exempt category is never unbound, exactly as the
+    /// session guard never blocks it.
+    pub fn unbind_plan(&self, bindings: &[BindingInput]) -> Vec<Rebind> {
+        bindings
+            .iter()
+            .filter(|binding| {
+                binding.key != UNBOUND_KEY
+                    && self.blocks_binding(
+                        binding.category,
+                        is_vanilla_binding(&binding.owner, &binding.id),
+                    )
+            })
+            .map(|binding| Rebind {
+                owner: binding.owner.clone(),
+                id: binding.id.clone(),
+                key: UNBOUND_KEY.to_owned(),
+                modifiers: 0,
+            })
+            .collect()
+    }
+
+    /// The rebinds that restore one category: every enumerated binding in
+    /// `category` that no longer sits on its registration default goes
+    /// back to `default_key` / `default_modifiers` — the reset route the
+    /// engine itself uses when a mod binding returns to its default.
+    pub fn reset_plan(&self, category: Category, bindings: &[BindingInput]) -> Vec<Rebind> {
+        bindings
+            .iter()
+            .filter(|binding| {
+                binding.category == category
+                    && (binding.key != binding.default_key
+                        || binding.modifiers != binding.default_modifiers)
+            })
+            .map(|binding| Rebind {
+                owner: binding.owner.clone(),
+                id: binding.id.clone(),
+                key: binding.default_key.clone(),
+                modifiers: binding.default_modifiers,
+            })
+            .collect()
+    }
+
+    /// The rebinds one jar action performs, given the state after
+    /// [`Purge::apply`]: a purge unbinds everything the resulting state
+    /// still covers; a reset restores its category's defaults.
+    pub fn plan_for(
+        &self,
+        action: Action,
+        category: Category,
+        bindings: &[BindingInput],
+    ) -> Vec<Rebind> {
+        match action {
+            Action::ResetCategory => self.reset_plan(category, bindings),
+            Action::PurgeCategory | Action::PurgeAll | Action::PurgeNonVanilla => {
+                self.unbind_plan(bindings)
+            }
+        }
     }
 }
