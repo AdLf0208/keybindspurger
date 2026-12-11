@@ -27,7 +27,7 @@ use mod_api::{
 use runtime::{Action, Category, MOD_ID, Purge};
 
 const PANEL_WIDTH: f32 = 420.0;
-const PANEL_HEIGHT: f32 = 132.0;
+const PANEL_HEIGHT: f32 = 190.0;
 const PANEL_PAD: f32 = 8.0;
 const TITLE_HEIGHT: f32 = 16.0;
 const BUTTON_HEIGHT: f32 = 22.0;
@@ -39,9 +39,11 @@ const LABEL_COLOUR: u32 = 0xFF_FF_FF_FF;
 const MUTED_COLOUR: u32 = 0xFF_B0_B0_B0;
 const ACTIVE_COLOUR: u32 = 0xFF_7F_FF_7F;
 
-/// The four widgets, in the jar's locale-file order.
+/// The widgets: the four category-selection buttons (slice 0.1.3) above the
+/// four action buttons, in the jar's locale-file order.
 struct Screen {
     widgets: Widgets,
+    categories: [WidgetId; 4],
     buttons: [WidgetId; 4],
 }
 
@@ -81,6 +83,24 @@ impl Mod {
             return;
         }
         let mut widgets = Widgets::new();
+        let categories = [
+            widgets.add_button(Button::new(
+                [0.0; 4],
+                Text::literal(Category::Movement.widget_label()),
+            )),
+            widgets.add_button(Button::new(
+                [0.0; 4],
+                Text::literal(Category::Gameplay.widget_label()),
+            )),
+            widgets.add_button(Button::new(
+                [0.0; 4],
+                Text::literal(Category::Inventory.widget_label()),
+            )),
+            widgets.add_button(Button::new(
+                [0.0; 4],
+                Text::literal(Category::Misc.widget_label()),
+            )),
+        ];
         let buttons = [
             widgets.add_button(Button::new(
                 [0.0; 4],
@@ -99,14 +119,40 @@ impl Mod {
                 Text::literal(Action::ResetCategory.label()),
             )),
         ];
-        state.screen = Some(Screen { widgets, buttons });
+        state.screen = Some(Screen {
+            widgets,
+            categories,
+            buttons,
+        });
     }
 
-    /// A widget press: the four buttons apply the jar's four operations.
+    /// A widget press: a category widget selects its category (and persists
+    /// the selection); the four action buttons apply the jar's four
+    /// operations to the selected category.
     fn press(&self, host: &dyn ClientHost, outcome: Outcome) {
         let Outcome::Pressed(pressed) = outcome else {
             return;
         };
+        let selected = {
+            let state = self.state();
+            let Some(screen) = state.screen.as_ref() else {
+                return;
+            };
+            screen
+                .categories
+                .iter()
+                .position(|id| *id == pressed)
+                .and_then(|index| Category::ALL.get(index).copied())
+        };
+        if let Some(category) = selected {
+            let mut state = self.state();
+            if state.purge.select_category_widget(category.widget_label()) {
+                state.notice = Some(format!("category={}", category.as_str()));
+                drop(state);
+                self.persist(host);
+            }
+            return;
+        }
         let action = {
             let state = self.state();
             let Some(screen) = state.screen.as_ref() else {
@@ -293,6 +339,7 @@ impl Hooks for Mod {
             "status" => Self::say(host, self.status()),
             "category" => {
                 self.state().purge.set_category(category);
+                self.persist(host);
                 Self::say(
                     host,
                     format!("keybindspurger: category={}", category.as_str()),
@@ -441,13 +488,24 @@ impl Hooks for Mod {
             ACTIVE_COLOUR,
             false,
         );
+        let row_y = frame[1] + PANEL_PAD + TITLE_HEIGHT * 2.0;
+        let category_width =
+            (frame[2] - PANEL_PAD * 2.0 - BUTTON_GAP * 3.0) / Category::ALL.len() as f32;
+        for (index, id) in screen.categories.iter().enumerate() {
+            let rect = [
+                frame[0] + PANEL_PAD + index as f32 * (category_width + BUTTON_GAP),
+                row_y,
+                category_width,
+                BUTTON_HEIGHT,
+            ];
+            if let Some(button) = screen.widgets.button_mut(*id) {
+                button.rect = rect;
+            }
+        }
         for (index, id) in screen.buttons.iter().enumerate() {
             let rect = [
                 frame[0] + PANEL_PAD,
-                frame[1]
-                    + PANEL_PAD
-                    + TITLE_HEIGHT * 2.0
-                    + index as f32 * (BUTTON_HEIGHT + BUTTON_GAP),
+                row_y + BUTTON_HEIGHT + BUTTON_GAP + index as f32 * (BUTTON_HEIGHT + BUTTON_GAP),
                 frame[2] - PANEL_PAD * 2.0,
                 BUTTON_HEIGHT,
             ];

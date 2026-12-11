@@ -407,23 +407,115 @@ EXIT:0 and e2e-selftest.log FAIL EXIT:1, on byte-identical compiled sources.
 **Gates.** check-slice.py keybindspurger --strict exit 0;
 check-e2e-logs.py keybindspurger --strict exit 0.
 
+## 11. Slice 0.1.3 — category-selection widget row (2026-12-11, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+**Family (the 0.1.2 next slice, done).** The port's own screen gains a
+category-selection widget row — four buttons labelled `movement`,
+`gameplay`, `inventory`, `misc` — above the four action buttons, so
+purge-category and reset-category are reachable by clicking, without the
+`/keybindspurger category` command. The vanilla Controls-screen row stays
+`blocked(no-controls-row-surface)` (re-measured unchanged below; not
+reopened).
+
+**Gate (grep log `categorywidget-slice-0.1.3/gate-widget-surface.log`).**
+Own-screen widget surface at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`:
+`surface.json` carries `Widgets::add_button`, `Widgets::draw`, `Button::new`
+and `mod_screen_open`; the SDK `Button` is `rect` + `label` + `active`. The
+vanilla-row symbols (`KeyBindsList`, `KeyBindsScreen`, `CategoryEntry`,
+`ControlsScreen`) count 0. Category state already round-trips through
+`state.toml` (0.1.1); the widget click now persists the selection the same
+way the purge buttons persist their rules, and the `category` command
+persists too (0.1.2 set it in memory only).
+
+**Pure rules (`src/runtime.rs`, TDD red first).** `Category::ALL` (the four
+words in row order), `Category::widget_label`, and
+`Purge::select_category_widget(label) -> bool` (a known word selects; an
+action-button text selects nothing; selection alone never purges). Red:
+7x E0599, exit 101 (`test-red.log`). Green: 29 passed (24 + 5 new:
+`the_category_widget_row_is_the_four_category_words_in_order`,
+`clicking_the_gameplay_widget_selects_it_without_purging`,
+`selecting_movement_leaves_the_purged_set_empty_until_a_purge`,
+`an_unknown_widget_label_selects_nothing`,
+`a_widget_selection_survives_the_config_round_trip`).
+
+**Glue (`src/lib.rs`).** `Screen` gains `categories: [WidgetId; 4]`; a press
+on one calls `select_category_widget`, sets the notice `category=<word>` and
+persists. The render hook lays the row out above the action buttons (panel
+height 132 -> 190). Version 0.1.3 in `horizon-mod.toml` + `Cargo.toml`;
+changelog: add a category-selection widget row (movement/gameplay/
+inventory/misc) to the mod's own screen so purge-category and reset-category
+are reachable by clicking without the category command; selection persists
+to state.toml like the purge rules.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit 29
+passed exit 0; clippy exit 0; fmt exit 0; build x2 byte-identical; `check`
+exit 0 naming 0.1.3/`11cd443`; `fits` `11cd443 made for` exit 0;
+`verify-sdk-package.py` 1/1 exit 0. Package `keybindspurger.hmod` 19,557 B,
+sha256 `88e411c575e2555eee9b619decd90b95c48d6f7dfbdc264e1dc82a83ce4316e7`.
+
+**In game (forwarded offscreen legs, pin 11cd443).** The remote box cannot
+native-build (no ALSA/udev dev files, no sudo) and its SDK-index cache lacked
+the four small dl files; per the tool's own instruction they were seeded,
+the export was built locally in a local slot lease
+(`launcher-game.sh build keybindspurger --rebuild`, log
+`launcher-build-local.log`) and rsynced to the remote export dir (sha256
+identical). Legs invoked from the port dir with the launcher env evaluated
+inside, BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0. Parsed `ctl ui` carries
+  exactly one button per category word beside the four action buttons.
+  Click `movement` -> `category=movement`, `purged=-`. Click `gameplay` ->
+  `category=gameplay`, `purged=-`. Click `Purge all keybinds in this
+  category` -> `purged=gameplay` **and** `category=gameplay`; the following
+  real `ctl break` leaves the dirt in place (`block after the purged break:
+  minecraft:dirt`). Carried legs green in the same run: widget purge-all,
+  reset/purge-category by command, non-vanilla, config persistence across a
+  relaunch (`seen=0 blocked=0`).
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 at the new leg
+  (`FAIL: SELFTEST: the movement selection correctly left purged=-`).
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+**Screenshot (vision, read back).**
+`categorywidget-slice-0.1.3/categorywidget-after-gameplay-purge.png` shows
+the panel: title `Purge keybinds`, green `category: gameplay`, the four
+category buttons `movement | gameplay | inventory | misc` in a row, the four
+jar action buttons below, and the notice line `config reloaded` (the reload
+notice replaced the press notice after the persist write; the parsed status
+lines in the log are the authority and they agree on the selection and the
+purge). No visual highlight distinguishes the selected category button; the
+drawn `category:` line carries that state.
+
+**Coverage additions (parity rule).**
+
+| family | proof |
+|---|---|
+| category widget row labels | unit `the_category_widget_row_is_the_four_category_words_in_order`; in game parsed `ctl ui` has exactly one `movement`/`gameplay`/`inventory`/`misc` button |
+| widget selection without purge | unit `clicking_the_gameplay_widget_selects_it_without_purging`, `selecting_movement_leaves_the_purged_set_empty_until_a_purge`; in game movement click -> `purged=-`, gameplay click -> `purged=-` |
+| widget purge of the selected category | in game gameplay click + purge-category click -> `purged=gameplay category=gameplay`, `ctl break` leaves dirt; SELFTEST inversion EXIT:1; CONTROL EXIT:1 |
+| selection persistence | unit `a_widget_selection_survives_the_config_round_trip`; widget and command selection now call `persist` (state.toml `category` key) |
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows. Still `not ported`: the five access-widener fields, icon
+packaging. Nothing published by this slice; the orchestrator appends 0.1.3
+to PR #1914.
+
 ## Next slice
 
-**Family:** category selection inside the port's own screen (a widget row of
-the four category words), so purge-category and reset-category are reachable
-without the `/keybindspurger category` command.
+**Family:** package the jar's icon. The artefact ships `icon.png` (section
+1); the 0.1.3 package's 9 entries carry no `icon.png`, so the launcher shows
+no mod icon for this port.
 
-**Gap line:** section 6 "not ported: per-category row buttons" and section
-8.1 — the vanilla Controls row stays blocked(no-controls-row-surface), but
-the port's own screen already has Widgets, so the selection belongs there.
+**Gap line:** section 6 "not ported: … icon packaging".
 
-**Why it fits the tier:** still client-ui/client; it adds widgets to the
-existing mod-owned screen and reuses the tested runtime rules, with no new
-content, machines or server surface.
+**Why it fits the tier:** still client-ui/client and packaging-only; the
+icon is MIT-licensed jar art (rank 0, section 1), carried like the three
+locale files, with no new code surface.
 
-**In-game assertion:** open the screen with K, click the gameplay category
-widget, click Purge all keybinds in this category, and assert the parsed
-/keybindspurger status reads purged=gameplay and category=gameplay; a ctl
-break then leaves the dirt in place, while the same click after a movement
-selection must leave purged=-. SELFTEST=1 selecting movement and asserting
-purged=gameplay ends EXIT:1.
+**In-game assertion:** the unpacked 0.1.3 archive has no `icon.png` and the
+0.1.4 archive carries one whose sha256 equals the jar's `icon.png` (fail-capable
+census leg), `cargo horizon-mod check` stays exit 0 at pin `11cd443`, and the
+forwarded default e2e leg stays PASS + EXIT:0 with the icon present. The
+vanilla Controls row stays `blocked(no-controls-row-surface)` and is
+re-checked only at a new pin.

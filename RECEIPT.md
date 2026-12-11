@@ -1,11 +1,11 @@
-# Package receipt — keybindspurger 0.1.2
+# Package receipt — keybindspurger 0.1.3
 
 | field | value |
 |---|---|
-| version | `0.1.2` |
+| version | `0.1.3` |
 | file | `keybindspurger.hmod` |
-| bytes | 18,642 |
-| sha256 | `10b3f923ca47e4df239c8c275f0d8a5497c5a7cbe627d00bb82d9d91d33387c2` |
+| bytes | 19,557 |
+| sha256 | `88e411c575e2555eee9b619decd90b95c48d6f7dfbdc264e1dc82a83ce4316e7` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

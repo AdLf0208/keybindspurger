@@ -137,6 +137,13 @@ for text in "Purge all keybinds in this category" "Purge all keybinds" \
     n=$(echo "$ui" | jq -r --arg t "$text" '[.widgets[] | select(.label == $t)] | length')
     [ "$n" = 1 ] || fail "the parsed ui has no single '$text' button (count=$n)"
 done
+# Slice 0.1.3: the category-selection widget row carries the four category
+# words verbatim, one button each.
+for word in movement gameplay inventory misc; do
+    n=$(echo "$ui" | jq -r --arg t "$word" '[.widgets[] | select(.label == $t)] | length')
+    [ "$n" = 1 ] || fail "the parsed ui has no single '$word' category widget (count=$n)"
+done
+echo "parsed ui carries the four action buttons and the four category widgets"
 button_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds") | .id' | head -1)
 echo "purge-all button id: $button_id"
 [ -n "$button_id" ] || fail "no purge-all button id in the parsed ui"
@@ -161,6 +168,37 @@ ctl click "$button_id" >/dev/null; ctl wait 3 >/dev/null
 status=$(line status); echo "status after the widget click: $status"
 has "$status" "all=1" || fail "the widget button did not purge all mappings: $status"
 has "$status" "actions=1" || fail "the button press was not counted: $status"
+
+say "category widgets: a movement selection leaves purged=-, gameplay purges gameplay only"
+ui=$(ctl ui)
+echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+movement_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "movement") | .id' | head -1)
+gameplay_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "gameplay") | .id' | head -1)
+purge_cat_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+echo "category widget ids: movement=$movement_id gameplay=$gameplay_id purge-category=$purge_cat_id"
+[ -n "$movement_id" ] && [ -n "$gameplay_id" ] && [ -n "$purge_cat_id" ] \
+    || fail "a category widget id was missing from the parsed ui"
+ctl click "$movement_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the movement widget click: $status"
+has "$status" "category=movement" || fail "the movement widget did not select movement: $status"
+has "$status" "purged=-" || fail "a bare movement selection purged something: $status"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (a movement selection purged gameplay)"
+    has "$status" "purged=gameplay" \
+        || fail "SELFTEST: the movement selection correctly left purged=-"
+    fail "SELFTEST: the movement selection wrongly purged gameplay"
+fi
+ctl click "$gameplay_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the gameplay widget click: $status"
+has "$status" "category=gameplay" || fail "the gameplay widget did not select gameplay: $status"
+has "$status" "purged=-" || fail "a bare gameplay selection purged something: $status"
+ctl click "$purge_cat_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the purge-category widget click: $status"
+has "$status" "purged=gameplay" || fail "the purge-category widget did not purge gameplay: $status"
+has "$status" "category=gameplay" || fail "the selected category changed under the purge: $status"
+ctl screenshot "$EV/raw/categorywidget-after-gameplay-purge.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/categorywidget-after-gameplay-purge.png"
+ctl wait 3 >/dev/null
 ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
 [ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen (screen=$(screen_now))"
 
@@ -277,4 +315,4 @@ fi
 [ "$restored_block" != minecraft:dirt ] \
     || fail "the restored exempt category did not outrank purge-all after the relaunch: $restored_block"
 
-echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts, applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; the unmodded control and the SELFTEST inversion fail"
+echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the four category words, selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; the unmodded control and the SELFTEST inversion fail"

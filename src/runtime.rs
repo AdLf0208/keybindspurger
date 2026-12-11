@@ -141,6 +141,15 @@ pub struct Purge {
 }
 
 impl Category {
+    /// The four Controls categories, in the order the port's own screen
+    /// shows its category-selection widget row.
+    pub const ALL: [Category; 4] = [
+        Category::Movement,
+        Category::Gameplay,
+        Category::Inventory,
+        Category::Misc,
+    ];
+
     /// Parse the category names used by the command readout.
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -150,6 +159,12 @@ impl Category {
             "misc" => Some(Self::Misc),
             _ => None,
         }
+    }
+
+    /// The label of this category's selection widget on the port's own
+    /// screen: the category word itself, so `ctl ui` reads it back verbatim.
+    pub fn widget_label(self) -> &'static str {
+        self.as_str()
     }
 
     /// The stable command word for this category.
@@ -219,6 +234,19 @@ impl Purge {
     /// Choose the category for the next category button press.
     pub fn set_category(&mut self, category: Category) {
         self.category = category;
+    }
+
+    /// Select the category named by a category-widget label. Selection alone
+    /// never purges or exempts anything; only a category button press does.
+    /// An unknown label (an action button's text, say) selects nothing.
+    pub fn select_category_widget(&mut self, label: &str) -> bool {
+        match Category::parse(label) {
+            Some(category) => {
+                self.set_category(category);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Apply one of the jar's four operations. `category` is the selected
@@ -676,5 +704,75 @@ mod persistence_tests {
             text.contains("purged = [\"inventory\"]"),
             "purge-all must not invent a per-category purge: {text}"
         );
+    }
+}
+
+// ---- Slice 0.1.3: the category-selection widget row on the port's own screen ----
+
+#[cfg(test)]
+mod category_widget_tests {
+    use super::*;
+
+    #[test]
+    fn the_category_widget_row_is_the_four_category_words_in_order() {
+        let labels: Vec<&str> = Category::ALL
+            .iter()
+            .map(|category| category.widget_label())
+            .collect();
+        assert_eq!(labels, ["movement", "gameplay", "inventory", "misc"]);
+        for category in Category::ALL {
+            assert_eq!(
+                Category::parse(category.widget_label()),
+                Some(category),
+                "widget label {:?} must parse back",
+                category.widget_label()
+            );
+        }
+    }
+
+    #[test]
+    fn clicking_the_gameplay_widget_selects_it_without_purging() {
+        let mut purge = Purge::new();
+        assert!(purge.select_category_widget("gameplay"));
+        assert_eq!(purge.category(), Category::Gameplay);
+        let line = purge.status_line();
+        assert!(line.contains("category=gameplay"), "{line}");
+        assert!(
+            line.contains("purged=-"),
+            "selection alone must not purge: {line}"
+        );
+        purge.apply(Action::PurgeCategory, purge.category());
+        let line = purge.status_line();
+        assert!(line.contains("purged=gameplay"), "{line}");
+        assert!(line.contains("category=gameplay"), "{line}");
+        assert!(purge.blocks("key.attack"));
+        assert!(!purge.blocks("key.forward"));
+    }
+
+    #[test]
+    fn selecting_movement_leaves_the_purged_set_empty_until_a_purge() {
+        let mut purge = Purge::new();
+        assert!(purge.select_category_widget("movement"));
+        assert_eq!(purge.category(), Category::Movement);
+        let line = purge.status_line();
+        assert!(line.contains("purged=-"), "{line}");
+        assert!(!purge.blocks("key.forward"));
+    }
+
+    #[test]
+    fn an_unknown_widget_label_selects_nothing() {
+        let mut purge = Purge::new();
+        purge.set_category(Category::Inventory);
+        assert!(!purge.select_category_widget("Purge all keybinds"));
+        assert!(!purge.select_category_widget("nonsense"));
+        assert_eq!(purge.category(), Category::Inventory);
+    }
+
+    #[test]
+    fn a_widget_selection_survives_the_config_round_trip() {
+        let mut purge = Purge::new();
+        assert!(purge.select_category_widget("gameplay"));
+        let back = Purge::from_config(&purge.to_config()).expect("parses");
+        assert_eq!(back.category(), Category::Gameplay);
     }
 }
