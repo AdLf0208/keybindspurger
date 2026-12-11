@@ -1206,8 +1206,11 @@ pub struct BindingInput {
 /// one vanilla binding per category under proof, read from the enumerated
 /// bindings by empty-owner id (a mod-owned binding with the same id never
 /// wins), in the historic `attackkey`/`chatkey` order followed by the
-/// creative/spectator/debug representatives of slice 0.1.7. A binding the
-/// enumeration does not carry reads `-`, never a guessed key.
+/// creative/spectator/debug representatives of slice 0.1.7 and the
+/// movement/inventory/misc representatives of slice 0.1.8 (`key.jump`,
+/// `key.inventory`, `key.screenshot`; `key.attack` is gameplay, so
+/// `attackkey` never covered movement). A binding the enumeration does
+/// not carry reads `-`, never a guessed key.
 pub fn status_key_tokens(bindings: &[BindingInput]) -> String {
     let key_of = |id: &str| {
         bindings
@@ -1217,12 +1220,16 @@ pub fn status_key_tokens(bindings: &[BindingInput]) -> String {
             .unwrap_or("-")
     };
     format!(
-        " attackkey={} chatkey={} debugkey={} creativekey={} spectatorkey={}",
+        " attackkey={} chatkey={} debugkey={} creativekey={} spectatorkey={} \
+         jumpkey={} inventorykey={} screenshotkey={}",
         key_of("key.attack"),
         key_of("key.chat"),
         key_of("key.debug.overlay"),
         key_of("key.saveToolbarActivator"),
         key_of("key.spectatorHotbar"),
+        key_of("key.jump"),
+        key_of("key.inventory"),
+        key_of("key.screenshot"),
     )
 }
 
@@ -1607,21 +1614,28 @@ mod catpurge_token_tests {
             binding("", "key.debug.overlay", "key.keyboard.f3"),
             binding("", "key.saveToolbarActivator", "key.keyboard.c"),
             binding("", "key.spectatorHotbar", "key.mouse.middle"),
+            binding("", "key.jump", "key.keyboard.space"),
+            binding("", "key.inventory", "key.keyboard.e"),
+            binding("", "key.screenshot", "key.keyboard.f2"),
         ]
     }
 
     #[test]
     fn status_tokens_carry_the_pin_defaults_for_each_representative() {
-        // Defaults from the pin table (`keybinds.rs:38,40,44` at 11cd443):
-        // debug overlay F3, creative toolbar activator C, spectator hotbar
-        // middle mouse. A mod-owned binding with the same id must not win.
+        // Defaults from the pin table (`keybinds.rs` at 11cd443): debug
+        // overlay F3 (line 44), creative toolbar activator C (40), spectator
+        // hotbar middle mouse (38), jump space (16, movement), inventory E
+        // (20), screenshot F2 (33, misc); `key.attack` is gameplay (10), so
+        // `attackkey` never covered the movement leg. A mod-owned binding
+        // with the same id must not win.
         let mut bindings = representatives();
         bindings.push(binding("demo", "key.debug.overlay", "key.keyboard.9"));
         assert_eq!(
             status_key_tokens(&bindings),
             " attackkey=key.mouse.left chatkey=key.keyboard.t \
              debugkey=key.keyboard.f3 creativekey=key.keyboard.c \
-             spectatorkey=key.mouse.middle"
+             spectatorkey=key.mouse.middle jumpkey=key.keyboard.space \
+             inventorykey=key.keyboard.e screenshotkey=key.keyboard.f2"
         );
     }
 
@@ -1637,13 +1651,52 @@ mod catpurge_token_tests {
         assert!(tokens.contains("debugkey=key.keyboard.unknown"), "{tokens}");
         assert!(tokens.contains("attackkey=key.mouse.left"), "{tokens}");
         assert!(tokens.contains("chatkey=key.keyboard.t"), "{tokens}");
+        assert!(tokens.contains("jumpkey=key.keyboard.space"), "{tokens}");
     }
 
     #[test]
     fn status_tokens_fall_back_to_dash_when_a_binding_is_absent() {
         assert_eq!(
             status_key_tokens(&[]),
-            " attackkey=- chatkey=- debugkey=- creativekey=- spectatorkey=-"
+            " attackkey=- chatkey=- debugkey=- creativekey=- spectatorkey=- \
+             jumpkey=- inventorykey=- screenshotkey=-"
         );
+    }
+
+    #[test]
+    fn movement_inventory_and_misc_purges_unbind_only_their_representative() {
+        // Pin defaults: jump space (movement), inventory E, screenshot F2
+        // (misc). Fullbright is not a representative: its pin default is
+        // already `key.keyboard.unknown` (`keybinds.rs:89`).
+        let bindings = representatives();
+        for (category, id) in [
+            (Category::Movement, "key.jump"),
+            (Category::Inventory, "key.inventory"),
+            (Category::Misc, "key.screenshot"),
+        ] {
+            let mut purge = Purge::new();
+            purge.apply(Action::PurgeCategory, category);
+            let plan = purge.unbind_plan(&bindings);
+            assert_eq!(
+                plan,
+                vec![Rebind {
+                    owner: String::new(),
+                    id: id.to_owned(),
+                    key: UNBOUND_KEY.to_owned(),
+                    modifiers: 0,
+                }],
+                "{category:?} must unbind only {id}"
+            );
+            assert!(purge.blocks(id), "{category:?} must block {id}");
+            assert!(
+                !purge.blocks("key.attack"),
+                "{category:?} leaked into attack"
+            );
+            assert!(!purge.blocks("key.chat"), "{category:?} leaked into chat");
+            assert!(
+                !purge.blocks("key.debug.overlay"),
+                "{category:?} leaked into debug"
+            );
+        }
     }
 }

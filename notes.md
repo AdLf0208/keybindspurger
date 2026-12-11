@@ -1172,3 +1172,182 @@ stay on their defaults; reset-category restores the representative
 default. SELFTEST asserting the representative binding survived its
 purge ends EXIT:1. The forwarded default/SELFTEST/CONTROL legs stay
 PASS / FAIL / FAIL.
+
+## 16. Slice 0.1.8 — movement/inventory/misc in-game purge legs (2026-12-12, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family (the 0.1.7 next slice, done).** Movement was selection-tested
+only, and inventory and misc classified and planned in unit tests but
+were never driven through a widget purge in game. This slice adds the
+parsed representative tokens for those three categories and drives
+each through widget selection, widget purge-category and reset in the
+offscreen e2e, plus a misc quit+relaunch persistence leg. The section
+15 coverage remainders are closed here: every one of the eight
+Controls categories now has an individual in-game purge leg. No defect
+was measured in game; the purge plans behaved exactly as the pin table
+predicts. The vanilla Controls row stays
+`blocked(no-controls-row-surface)` (not reopened).
+
+**Derivation first (`catpurges2-slice-0.1.8/gate-catpurges2.log`), pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, engine table
+`horizon-client-input/src/keybinds.rs`:** `key.jump` bound to
+`key.keyboard.space` in category movement (line 16; `key.forward` on
+`key.keyboard.w` at line 12 is the alternative movement binding),
+`key.inventory` bound to `key.keyboard.e` in category inventory
+(line 20), `key.screenshot` bound to `key.keyboard.f2` in category
+misc (line 33). Differentials: `key.attack` on `key.mouse.left` in
+gameplay (line 10), `key.chat` on `key.keyboard.t` in multiplayer
+(line 21), `key.debug.overlay` on `key.keyboard.f3` in debug
+(line 44). Two derivation calls, both measured: `attackkey` does not
+cover the movement leg, because `key.attack` is a gameplay binding at
+this pin, so a new movement token is genuinely needed; and
+`key.fullbright` is rejected as the misc representative because its
+pin default is already `key.keyboard.unknown` (line 89, Horizon
+built-in), which a purge cannot distinguish from the bound state.
+Current status tokens before this slice: `attackkey`, `chatkey`,
+`debugkey`, `creativekey`, `spectatorkey`. The three new tokens belong
+in the same appended readback block, in the order `jumpkey`,
+`inventorykey`, `screenshotkey`, fed by the same `all_keybinds()`
+enumeration; expected fresh values are the defaults above, purge
+reads `key.keyboard.unknown`, reset restores the default.
+
+**Pure rules (`src/runtime.rs`, TDD red first).** Red: 3 token tests
+failed, 53 passed, exit 101 (`test-red.log`: the status block carried
+only the five historic tokens). Green: 56 passed (55 carried + 1 new:
+`movement_inventory_and_misc_purges_unbind_only_their_representative`;
+the three token tests were extended in place). `status_key_tokens`
+now also reads `key.jump`, `key.inventory` and `key.screenshot`. These
+tokens are behaviour-adjacent harness surface shipped in the status
+string, so the version bumps: the shipped status strings change in
+0.1.8. One fmt diff in the new test was applied locally and re-checked
+exit 0.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit
+56 passed exit 0; clippy exit 0; fmt exit 0; build x2 byte-identical;
+`check` exit 0 naming 0.1.8/`11cd443`; `fits` `11cd443 made for` exit
+0; `verify-sdk-package.py` 1/1 exit 0. Package `keybindspurger.hmod`
+49,753 B, sha256
+`f4965ba654b65fb0f40cb2c6452e344175c903a83dc0959b015b03b3f69110ba`,
+10 entries, no packed `Cargo.lock`. Before this slice the delivered
+package was 0.1.7, 49,321 B, sha256
+`1f1081aae56711d1fabefcc50b4bc34b666ab39c4c26b9e002a480c6fda8afe2`
+(`package-before.sha256` / `package-after.sha256`). Logs in
+`catpurges2-slice-0.1.8/` (fresh `sdk-*.log` copies at the evidence
+top level, plus `test-red.log` and `fmt-apply.log`).
+
+**In game (forwarded offscreen legs, pin 11cd443).** Same measured
+infrastructure limit as 0.1.3 to 0.1.7: the remote box cannot
+native-build (ALSA/udev dev files, no sudo), so the 0.1.8 export was
+built locally in a local slot lease (`launcher-build-local.log`
+reports `keybindspurger 0.1.8` on `11cd443`; that one lease ran with
+BUILD_LOCAL=1) and rsynced to the remote export dir, sha256 identical
+both sides (`horizon-client`
+`61560ea7dc45dc32ebed98f9cc2176ec9efc331922abe9eca70d82f483d24501`,
+`libkeybindspurger.so`
+`e247b375764ca4fb08bea2072c478b13d309c589f8fac6d62eaf192b45ff9614`;
+see `rsync-sha.log`). Legs invoked from the port dir with the launcher
+env evaluated inside, BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0. Fresh parsed readbacks
+  `attackkey=key.mouse.left chatkey=key.keyboard.t
+  debugkey=key.keyboard.f3 creativekey=key.keyboard.c
+  spectatorkey=key.mouse.middle jumpkey=key.keyboard.space
+  inventorykey=key.keyboard.e screenshotkey=key.keyboard.f2`.
+  Movement leg, in order: `reset-category movement` restores
+  `jumpkey=key.keyboard.space` with attack/chat/debug untouched;
+  widget click `movement` selects it with `purged=-`; purge-category
+  click reads `purged=movement jumpkey=key.keyboard.unknown` with
+  `attackkey=key.mouse.left`, `chatkey=key.keyboard.t` and
+  `debugkey=key.keyboard.f3` untouched; `reset-category movement`
+  restores `jumpkey=key.keyboard.space`. Inventory leg, same shape:
+  `inventorykey=key.keyboard.unknown` after the widget purge with
+  jumpkey/debugkey/attackkey/chatkey on their defaults, reset
+  restores `inventorykey=key.keyboard.e`. Misc leg, same shape:
+  `screenshotkey=key.keyboard.unknown` after the widget purge with
+  the other tokens on their defaults, reset restores
+  `screenshotkey=key.keyboard.f2`. Misc persistence: purge misc by
+  command prints the schema-2 config (`category_schema = 2`,
+  `purged = ["misc"]`), quit and relaunch on the same folder reads
+  `screenshotkey=key.keyboard.unknown` with `seen=0 blocked=0`, and a
+  reset restores `key.keyboard.f2`. Carried legs green in the same
+  run: widget purge-all real unbind, gameplay widget purge, command
+  reset/purge-category, non-vanilla, multiplayer, creative, spectator,
+  debug, and the earlier quit+relaunch persistence legs. One harness
+  defect of mine was caught and fixed against the running game before
+  the green run (`e2e-default-attempt1.log`, EXIT:1 at the carried
+  0.1.1 persistence leg): the new legs leave all eight categories
+  exempt, so the carried `exempt=gameplay` substring assertions now
+  read the full exempt set; both assertions now check gameplay
+  membership in the parsed exempt list. The mod behaved correctly
+  throughout; only the harness expectation was stale.
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 at the harness first
+  inversion (`FAIL: SELFTEST: purge-all correctly unbound key.attack
+  (attackkey=key.keyboard.unknown)`); the movement, inventory and
+  misc legs each carry their own SELFTEST block asserting the
+  representative binding stayed bound.
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+**Screenshots (vision, read back).**
+`catpurges2-slice-0.1.8/categorywidget-after-movement-purge.png` shows
+the `Purge keybinds` panel: green `category: movement`, two rows of
+four category buttons, the four jar action buttons, and the `config
+reloaded` notice. `categorywidget-after-misc-purge.png` shows the
+same panel with green `category: misc` — agreeing with the parsed
+status lines in the log. No visual highlight distinguishes the
+selected category button; the drawn `category:` line carries that
+state, as in earlier slices.
+
+**Coverage additions (parity rule), closing the section 15 remainders.**
+
+| family | proof |
+|---|---|
+| movement representative token + purge + reset | unit `movement_inventory_and_misc_purges_unbind_only_their_representative`, `status_tokens_carry_the_pin_defaults_for_each_representative`; in game widget purge -> parsed `jumpkey=key.keyboard.unknown` with `attackkey=key.mouse.left`, `chatkey=key.keyboard.t` and `debugkey=key.keyboard.f3` untouched, reset -> `jumpkey=key.keyboard.space`; SELFTEST block asserts survival; CONTROL EXIT:1 |
+| inventory representative token + purge + reset | unit as above; in game widget purge -> parsed `inventorykey=key.keyboard.unknown` with jumpkey/debugkey/attackkey/chatkey on defaults, reset -> `inventorykey=key.keyboard.e` |
+| misc representative token + purge + reset | unit as above (incl. the fullbright rejection); in game widget purge -> parsed `screenshotkey=key.keyboard.unknown` with the other tokens on defaults, reset -> `screenshotkey=key.keyboard.f2` |
+| misc purge persists (schema-2) | in game config printed with `category_schema = 2` and `purged = ["misc"]`, quit+relaunch on the same folder -> `screenshotkey=key.keyboard.unknown` with `seen=0 blocked=0`, reset restores `key.keyboard.f2` |
+| all eight categories have in-game purge legs | this slice closes movement, inventory and misc; gameplay, multiplayer, creative, spectator and debug legs carried green in the same run |
+
+Changelog 0.1.8: prove movement, inventory and misc in game — the
+parsed status now also carries jumpkey, inventorykey and screenshotkey
+for key.jump, key.inventory and key.screenshot, each category has a
+widget purge and reset leg in the offscreen e2e, and the misc purge
+persists across a quit+relaunch; version 0.1.7 to 0.1.8.
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows. Still `blocked(no-stable-mod-category-id)`:
+mod-owned bindings whose declared category is not misc (fallback
+`Misc`). Still `not ported`: the five access-widener fields. Nothing
+published by this slice; the orchestrator appends 0.1.8 to PR #1914.
+
+## Next slice
+
+**Family:** functional press legs for the three categories this slice
+proved by binding readback only. A purged movement binding should not
+jump, a purged inventory binding should not open the inventory screen,
+and a purged misc screenshot binding should write no screenshot file;
+drive each through `ctl key` presses after the widget purge and assert
+the parsed world effect (or its absence), with reset restoring the
+effect. This also re-measures whether `key_mapping_pre` is dispatched
+by the control-socket key route at this pin (section 2 measured it
+was not, on an older nightly game build), which decides whether the
+session guard or the real unbind carries the effect.
+
+**Gap line:** section 16 coverage table — movement, inventory and misc
+rows are proven by parsed binding tokens, not by a physical press
+effect; section 2 measured gap on `key_mapping_pre` dispatch.
+
+**Why it fits the tier:** still client-ui/client; the purge and reset
+plans already carry these categories, so only harness legs grow (no
+new shipped tokens, hence no version bump unless the press route
+forces a glue change).
+
+**In-game assertion:** purge movement by widget, `ctl key space down`,
+wait, and assert parsed `ctl state` player y is unchanged against the
+pre-press value, while `jumpkey=key.keyboard.unknown`; reset movement
+and the same press raises y. For inventory, `ctl key e tap` after the
+purge leaves `ctl state` screen at playing (no inventory screen) and
+reset restores it; for misc, F2 after the purge writes no new file in
+the scratch screenshots folder and reset restores it. SELFTEST
+asserting the press effect survived its purge ends EXIT:1. The
+forwarded default/SELFTEST/CONTROL legs stay PASS / FAIL / FAIL.

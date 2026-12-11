@@ -1,4 +1,4 @@
-//! KeybindsPurger for Horizon — slice 0.1.7 (creative/spectator/debug tokens).
+//! KeybindsPurger for Horizon — slice 0.1.8 (movement/inventory/misc tokens).
 //!
 //! The artefact (`KeybindsPurger-1.4.0-neoforge-1.21.1.jar`) is a client-only
 //! mod: four buttons on the Controls screen that unbind all key mappings, all
@@ -292,8 +292,10 @@ impl Mod {
         // bindings are bound to right now, read from the same enumeration
         // the plans execute over. `chatkey` is the multiplayer leg's parsed
         // token (slice 0.1.6); `debugkey`/`creativekey`/`spectatorkey` are
-        // the slice 0.1.7 legs, so each category purge must show its own
-        // token unbound while `attackkey`/`chatkey` stay on their defaults.
+        // the slice 0.1.7 legs; `jumpkey`/`inventorykey`/`screenshotkey`
+        // are the slice 0.1.8 movement/inventory/misc legs, so each
+        // category purge must show its own token unbound while
+        // `attackkey`/`chatkey` stay on their defaults.
         let bindings = Self::bindings(host);
         line.push_str(&runtime::status_key_tokens(&bindings));
         line
