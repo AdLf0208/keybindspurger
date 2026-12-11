@@ -351,3 +351,79 @@ Gate run before any edit/build/test; full verbatim commands and output in
 Per the brief's stop rule the slice ends here with grep evidence; the
 persistence rule's red test, glue, ladder, e2e `EXIT:` lines and both `fits`
 are not produced because no package was built.
+
+## 10. Slice 0.1.2 — LICENSE copyright + VALIDATION.md (2026-12-11, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Goal.** Close the PR #1914 reviewer items at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`): the packaged LICENSE must
+retain the upstream copyright alongside ZedDevStuff, and a VALIDATION.md must
+carry the build proof. The entry multiplayer warning was already added by the
+orchestrator by entry surgery on 2026-12-11. Nothing was published by this
+slice; the orchestrator appends 0.1.2 to PR #1914.
+
+**Upstream evidence (jar wins, then repo).** The jar
+`KeybindsPurger-1.4.0-neoforge-1.21.1.jar` ships no LICENSE file; its
+`META-INF/neoforge.mods.toml` declares license MIT and authors ZedDevStuff.
+The upstream repository ZedDevStuff/KeybindsPurger (default branch cloche,
+LICENSE sha eb20d190e985b1acaf2267968c7b8e599082ef2a) carries the MIT text
+with line 3: Copyright (c) 2026 Kouame Benoit Junior Augustin (saved verbatim
+at `ports/_shared/evidence/keybindspurger/license-slice-0.1.2/upstream-LICENSE.txt`).
+Packaged LICENSE before: Copyright (c) 2024 ZedDevStuff (original
+KeybindsPurger mod) and Copyright (c) 2026 AdLf0208 (Rust port). After: the
+upstream line first, verbatim, then both existing lines retained. Changelog
+0.1.2: retain the upstream Kouame Benoit Junior Augustin copyright notice in
+the packaged LICENSE alongside the existing notices; add VALIDATION.md with
+the pin, ladder and digest; bump the version from 0.1.1 to 0.1.2 in
+horizon-mod.toml and Cargo.toml. No compiled source changed.
+
+**Package.** `ports/keybindspurger/keybindspurger.hmod`, 18642 bytes,
+sha256 10b3f923ca47e4df239c8c275f0d8a5497c5a7cbe627d00bb82d9d91d33387c2, 9
+entries, no packed Cargo.lock. Two consecutive builds byte-identical. The
+unpack census is the fail-capable packaging leg: the Kouame line is absent
+from the 0.1.1 archive and present verbatim in the 0.1.2 archive.
+
+**Ladder (fresh, all via build-slot.sh, BUILD_LOCAL unset, forwarded).**
+
+| step | exit | evidence |
+|---|---|---|
+| cargo test --offline (24 passed) | 0 | license-slice-0.1.2/sdk-test.log |
+| cargo clippy --all-targets --offline -D warnings | 0 | license-slice-0.1.2/sdk-clippy.log |
+| cargo fmt --check | 0 | license-slice-0.1.2/sdk-fmt.log |
+| cargo horizon-mod build x2, cmp identical | 0 | license-slice-0.1.2/sdk-build.log, sdk-build-second.log |
+| cargo horizon-mod check (HORIZON_SDK_BASE sdk/11cd443/channel) | 0 | license-slice-0.1.2/sdk-check.log |
+| cargo horizon-mod fits --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be | 0, made for | license-slice-0.1.2/sdk-fits.log |
+| verify-sdk-package.py keybindspurger | 0, 1/1 | license-slice-0.1.2/verify-sdk-package.log |
+
+Fresh sdk-*.log copies also sit at the top level of
+`ports/_shared/evidence/keybindspurger/` for verify-sdk-package.py.
+
+**In-game legs carried (stated honestly).** No fresh e2e leg was run in this
+text-and-packaging-only slice. Carried from 0.1.1 in
+`ports/_shared/evidence/keybindspurger/repin-11cd443/`: e2e-default.log PASS
+EXIT:0 and e2e-selftest.log FAIL EXIT:1, on byte-identical compiled sources.
+
+**Gates.** check-slice.py keybindspurger --strict exit 0;
+check-e2e-logs.py keybindspurger --strict exit 0.
+
+## Next slice
+
+**Family:** category selection inside the port's own screen (a widget row of
+the four category words), so purge-category and reset-category are reachable
+without the `/keybindspurger category` command.
+
+**Gap line:** section 6 "not ported: per-category row buttons" and section
+8.1 — the vanilla Controls row stays blocked(no-controls-row-surface), but
+the port's own screen already has Widgets, so the selection belongs there.
+
+**Why it fits the tier:** still client-ui/client; it adds widgets to the
+existing mod-owned screen and reuses the tested runtime rules, with no new
+content, machines or server surface.
+
+**In-game assertion:** open the screen with K, click the gameplay category
+widget, click Purge all keybinds in this category, and assert the parsed
+/keybindspurger status reads purged=gameplay and category=gameplay; a ctl
+break then leaves the dirt in place, while the same click after a movement
+selection must leave purged=-. SELFTEST=1 selecting movement and asserting
+purged=gameplay ends EXIT:1.
