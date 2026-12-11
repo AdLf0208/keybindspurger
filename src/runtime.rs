@@ -1202,6 +1202,30 @@ pub struct BindingInput {
     pub category: Category,
 }
 
+/// The parsed representative-binding tokens appended to the status line:
+/// one vanilla binding per category under proof, read from the enumerated
+/// bindings by empty-owner id (a mod-owned binding with the same id never
+/// wins), in the historic `attackkey`/`chatkey` order followed by the
+/// creative/spectator/debug representatives of slice 0.1.7. A binding the
+/// enumeration does not carry reads `-`, never a guessed key.
+pub fn status_key_tokens(bindings: &[BindingInput]) -> String {
+    let key_of = |id: &str| {
+        bindings
+            .iter()
+            .find(|binding| binding.owner.is_empty() && binding.id == id)
+            .map(|binding| binding.key.as_str())
+            .unwrap_or("-")
+    };
+    format!(
+        " attackkey={} chatkey={} debugkey={} creativekey={} spectatorkey={}",
+        key_of("key.attack"),
+        key_of("key.chat"),
+        key_of("key.debug.overlay"),
+        key_of("key.saveToolbarActivator"),
+        key_of("key.spectatorHotbar"),
+    )
+}
+
 /// One `set_keybind(owner, id, key, modifiers)` call the glue must make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rebind {
@@ -1555,5 +1579,71 @@ mod categories_tests {
         assert!(purge.blocks("key.attack"));
         assert!(!purge.blocks("key.chat"));
         assert_eq!(purge.category(), Category::Gameplay);
+    }
+}
+
+// ---- Slice 0.1.7: parsed representative tokens for creative/spectator/debug ----
+
+#[cfg(test)]
+mod catpurge_token_tests {
+    use super::*;
+
+    fn binding(owner: &str, id: &str, key: &str) -> BindingInput {
+        BindingInput {
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            key: key.to_owned(),
+            modifiers: 0,
+            default_key: key.to_owned(),
+            default_modifiers: 0,
+            category: binding_category(owner, id),
+        }
+    }
+
+    fn representatives() -> Vec<BindingInput> {
+        vec![
+            binding("", "key.attack", "key.mouse.left"),
+            binding("", "key.chat", "key.keyboard.t"),
+            binding("", "key.debug.overlay", "key.keyboard.f3"),
+            binding("", "key.saveToolbarActivator", "key.keyboard.c"),
+            binding("", "key.spectatorHotbar", "key.mouse.middle"),
+        ]
+    }
+
+    #[test]
+    fn status_tokens_carry_the_pin_defaults_for_each_representative() {
+        // Defaults from the pin table (`keybinds.rs:38,40,44` at 11cd443):
+        // debug overlay F3, creative toolbar activator C, spectator hotbar
+        // middle mouse. A mod-owned binding with the same id must not win.
+        let mut bindings = representatives();
+        bindings.push(binding("demo", "key.debug.overlay", "key.keyboard.9"));
+        assert_eq!(
+            status_key_tokens(&bindings),
+            " attackkey=key.mouse.left chatkey=key.keyboard.t \
+             debugkey=key.keyboard.f3 creativekey=key.keyboard.c \
+             spectatorkey=key.mouse.middle"
+        );
+    }
+
+    #[test]
+    fn status_tokens_read_unknown_for_a_purged_representative() {
+        let mut bindings = representatives();
+        for binding in &mut bindings {
+            if binding.id == "key.debug.overlay" {
+                binding.key = UNBOUND_KEY.to_owned();
+            }
+        }
+        let tokens = status_key_tokens(&bindings);
+        assert!(tokens.contains("debugkey=key.keyboard.unknown"), "{tokens}");
+        assert!(tokens.contains("attackkey=key.mouse.left"), "{tokens}");
+        assert!(tokens.contains("chatkey=key.keyboard.t"), "{tokens}");
+    }
+
+    #[test]
+    fn status_tokens_fall_back_to_dash_when_a_binding_is_absent() {
+        assert_eq!(
+            status_key_tokens(&[]),
+            " attackkey=- chatkey=- debugkey=- creativekey=- spectatorkey=-"
+        );
     }
 }

@@ -1004,3 +1004,171 @@ restores `debugkey=key.keyboard.f3`. Same shape for creative
 (`key.mouse.middle` default, `key.spectatorHotbar`). SELFTEST asserting
 the debug binding survived its purge ends EXIT:1. The forwarded
 default/SELFTEST/CONTROL legs stay PASS / FAIL / FAIL.
+
+## 15. Slice 0.1.7 — creative/spectator/debug in-game purge legs (2026-12-12, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family (the 0.1.6 next slice, done).** Creative, spectator and debug
+classify and plan correctly since 0.1.6 and were unit-proven, but only
+multiplayer had an in-game purge leg. This slice adds the parsed
+representative tokens for those three categories and drives each
+through widget selection, widget purge-category and reset in the
+offscreen e2e, plus a debug quit+relaunch persistence leg. The section
+14 coverage rows deferring those purge legs are closed here. No defect
+was measured in game; the purge plans behaved exactly as the pin table
+predicts. The vanilla Controls row stays
+`blocked(no-controls-row-surface)` (not reopened).
+
+**Derivation first (`catpurges-slice-0.1.7/gate-catpurges.log`), pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, engine table
+`horizon-client-input/src/keybinds.rs`:** `key.spectatorHotbar` bound
+to `key.mouse.middle` in category spectator (line 38),
+`key.saveToolbarActivator` bound to `key.keyboard.c` in category
+creative (line 40), `key.debug.overlay` bound to `key.keyboard.f3` in
+category debug (line 44). Differentials: `key.attack` on
+`key.mouse.left` (line 10), `key.chat` on `key.keyboard.t` (line 21).
+The representatives match the 0.1.6 next-slice pointer exactly, each
+re-derived from the pin table rather than trusted. Current status
+tokens before this slice: `attackkey` and `chatkey` only
+(`src/lib.rs` status). The three new tokens belong in the same
+appended readback block, in the order `debugkey`, `creativekey`,
+`spectatorkey`, fed by the same `all_keybinds()` enumeration the plans
+execute over; expected fresh values are the defaults above, purge
+reads `key.keyboard.unknown`, reset restores the default.
+
+**Pure rules (`src/runtime.rs`, TDD red first).** The token block moves
+into a pure helper, `status_key_tokens(bindings)`, so its rule is
+unit-proven without a game: empty-owner id lookup (a mod-owned binding
+with the same id never wins), `-` for an absent binding, and the
+historic attack/chat order with the three new tokens appended. Red:
+3 E0425 errors (`status_key_tokens` not found), exit 101
+(`test-red.log`). Green: 55 passed (52 carried + 3 new:
+`status_tokens_carry_the_pin_defaults_for_each_representative`,
+`status_tokens_read_unknown_for_a_purged_representative`,
+`status_tokens_fall_back_to_dash_when_a_binding_is_absent`).
+`src/lib.rs` status now appends `runtime::status_key_tokens` instead
+of formatting two tokens inline. These tokens are behaviour-adjacent
+harness surface shipped in the status string, so the version bumps:
+the shipped status strings change in 0.1.7.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit
+55 passed exit 0; clippy exit 0; fmt exit 0 (one test-format diff
+applied and re-checked); build x2 byte-identical; `check` exit 0
+naming 0.1.7/`11cd443`; `fits` `11cd443 made for` exit 0;
+`verify-sdk-package.py` 1/1 exit 0. Package `keybindspurger.hmod`
+49,321 B, sha256
+`1f1081aae56711d1fabefcc50b4bc34b666ab39c4c26b9e002a480c6fda8afe2`,
+10 entries, no packed `Cargo.lock`. Before this slice the delivered
+package was 0.1.6, 48,634 B, sha256
+`ff43c69c293a9a794943c6869b57e04a7f391dcefd2e3a7a72dd8e8392a2954c`
+(`package-before.sha256` / `package-after.sha256`). Logs in
+`catpurges-slice-0.1.7/` (fresh `sdk-*.log` copies at the evidence top
+level).
+
+**In game (forwarded offscreen legs, pin 11cd443).** Same measured
+infrastructure limit as 0.1.3 to 0.1.6: the remote box cannot
+native-build (ALSA/udev dev files, no sudo), so the 0.1.7 export was
+built locally in a local slot lease (`launcher-build-local.log`
+reports `keybindspurger 0.1.7` on `11cd443`; that one lease ran with
+BUILD_LOCAL=1) and rsynced to the remote export dir, sha256 identical
+both sides (`horizon-client`
+`61560ea7dc45dc32ebed98f9cc2176ec9efc331922abe9eca70d82f483d24501`,
+`libkeybindspurger.so`
+`eaa879681781cb2ee2c84085708c468f6d275758a9d4292a3fc16c22d6c6b9ef`;
+see `rsync-sha.log`). Legs invoked from the port dir with the launcher
+env evaluated inside, BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0. Fresh parsed readbacks
+  `attackkey=key.mouse.left chatkey=key.keyboard.t
+  debugkey=key.keyboard.f3 creativekey=key.keyboard.c
+  spectatorkey=key.mouse.middle`. Debug leg, in order:
+  `reset-category debug` restores `debugkey=key.keyboard.f3` with
+  attack/chat untouched; widget click `debug` selects it with
+  `purged=-`; purge-category click reads `purged=debug
+  debugkey=key.keyboard.unknown` with `attackkey=key.mouse.left` and
+  `chatkey=key.keyboard.t` untouched; `reset-category debug` restores
+  `debugkey=key.keyboard.f3`. Creative leg, same shape:
+  `creativekey=key.keyboard.unknown` after the widget purge with
+  debugkey/attackkey/chatkey on their defaults, reset restores
+  `creativekey=key.keyboard.c`. Spectator leg, same shape:
+  `spectatorkey=key.keyboard.unknown` after the widget purge with the
+  other tokens on their defaults, reset restores
+  `spectatorkey=key.mouse.middle`. Debug persistence: purge debug by
+  command prints the schema-2 config (`category_schema = 2`,
+  `purged = ["debug"]`), quit and relaunch on the same folder reads
+  `debugkey=key.keyboard.unknown` with `seen=0 blocked=0`, and a reset
+  restores `key.keyboard.f3`. Carried legs green in the same run:
+  widget purge-all real unbind, gameplay widget purge, command
+  reset/purge-category, non-vanilla, multiplayer, and both earlier
+  quit+relaunch persistence legs.
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 at the harness first
+  inversion (`FAIL: SELFTEST: purge-all correctly unbound key.attack
+  (attackkey=key.keyboard.unknown)`); the debug, creative and spectator
+  legs each carry their own SELFTEST block asserting the representative
+  binding stayed bound.
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+**Screenshots (vision, read back).**
+`catpurges-slice-0.1.7/categorywidget-after-debug-purge.png` shows the
+`Purge keybinds` panel: green `category: debug`, two rows of four
+category buttons including `creative`, `spectator` and `debug`, the
+four jar action buttons, and the `config reloaded` notice — agreeing
+with the parsed status lines in the log (the reload notice replaced
+the press notice after the persist write, as in earlier slices). The
+gameplay and multiplayer screenshots from the same run agree the same
+way. No visual highlight distinguishes the selected category button;
+the drawn `category:` line carries that state.
+
+**Coverage additions (parity rule), closing the section 14 rows.**
+
+| family | proof |
+|---|---|
+| debug representative token + purge + reset | unit `status_tokens_carry_the_pin_defaults_for_each_representative`, `status_tokens_read_unknown_for_a_purged_representative`; in game widget purge -> parsed `debugkey=key.keyboard.unknown` with `attackkey=key.mouse.left` and `chatkey=key.keyboard.t` untouched, reset -> `debugkey=key.keyboard.f3`; SELFTEST block asserts survival; CONTROL EXIT:1 |
+| creative representative token + purge + reset | unit `creative_spectator_and_debug_purges_unbind_only_their_category` (0.1.6); in game widget purge -> parsed `creativekey=key.keyboard.unknown` with debugkey/attackkey/chatkey on defaults, reset -> `creativekey=key.keyboard.c` |
+| spectator representative token + purge + reset | unit as above; in game widget purge -> parsed `spectatorkey=key.keyboard.unknown` with the other tokens on defaults, reset -> `spectatorkey=key.mouse.middle` |
+| debug purge persists (schema-2) | in game config printed with `category_schema = 2` and `purged = ["debug"]`, quit+relaunch on the same folder -> `debugkey=key.keyboard.unknown` with `seen=0 blocked=0`, reset restores `key.keyboard.f3` |
+| absent representative reads `-` | unit `status_tokens_fall_back_to_dash_when_a_binding_is_absent` |
+
+Changelog 0.1.7: prove creative, spectator and debug in game — the
+parsed status now also carries debugkey, creativekey and spectatorkey
+for key.debug.overlay, key.saveToolbarActivator and
+key.spectatorHotbar, each category has a widget purge and reset leg in
+the offscreen e2e, and the debug purge persists across a
+quit+relaunch; version 0.1.6 to 0.1.7.
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows. Still `blocked(no-stable-mod-category-id)`:
+mod-owned bindings whose declared category is not misc (fallback
+`Misc`). Still `not ported`: the five access-widener fields. Nothing
+published by this slice; the orchestrator appends 0.1.7 to PR #1914.
+
+## Next slice
+
+**Family:** the remaining three categories still have no individual
+in-game purge leg: movement is selection-tested only, and inventory
+and misc classify and plan in unit tests but were never driven through
+a widget purge in game. Add parsed representative tokens for one
+binding each (a movement binding, `key.inventory` for inventory, a
+misc binding such as the GUI toggle) and drive each through widget
+selection, purge-category and reset in the offscreen e2e, the same
+shape as the 0.1.7 legs.
+
+**Gap line:** section 15 coverage table — debug, creative and spectator
+rows closed here; movement, inventory and misc category purges remain
+unit-proven with their in-game legs not yet driven (movement purge-all
+coverage is not a category leg).
+
+**Why it fits the tier:** still client-ui/client on the mod's own
+screen; the enumeration, plan rules and token helper already carry
+these categories, so only three more token ids and harness legs grow.
+Representative ids and defaults must be re-derived from the pin engine
+table at that slice, not guessed from names.
+
+**In-game assertion:** select the category widget, purge-category, and
+assert its new parsed token reads `key.keyboard.unknown` while
+`attackkey=key.mouse.left`, `chatkey=key.keyboard.t` and `debugkey`
+stay on their defaults; reset-category restores the representative
+default. SELFTEST asserting the representative binding survived its
+purge ends EXIT:1. The forwarded default/SELFTEST/CONTROL legs stay
+PASS / FAIL / FAIL.

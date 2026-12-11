@@ -25,6 +25,13 @@
 # category words, and a multiplayer purge must show
 # `chatkey=key.keyboard.unknown` with `attackkey` untouched, a multiplayer
 # reset restoring `key.keyboard.t`.
+# Slice 0.1.7 proves the remaining categories in game: the status also
+# carries `debugkey` (key.debug.overlay, default key.keyboard.f3),
+# `creativekey` (key.saveToolbarActivator, default key.keyboard.c) and
+# `spectatorkey` (key.spectatorHotbar, default key.mouse.middle); each
+# category's widget purge must show its own token unbound with
+# `attackkey`/`chatkey` untouched, its reset restores the default, and
+# the debug purge persists across a quit+relaunch (schema-2 config).
 #
 # CONTROL=1 runs the same world on the unmodded game and must FAIL.
 # SELFTEST=1 asserts the impossible on the modded game and must FAIL.
@@ -141,7 +148,13 @@ has "$status" "attackkey=key.mouse.left" \
     || fail "a fresh package did not report the default key.attack binding: $status"
 has "$status" "chatkey=key.keyboard.t" \
     || fail "a fresh package did not report the default key.chat binding: $status"
-echo "fresh parsed readback: key.attack bound to its default key.mouse.left, key.chat to key.keyboard.t"
+has "$status" "debugkey=key.keyboard.f3" \
+    || fail "a fresh package did not report the default key.debug.overlay binding: $status"
+has "$status" "creativekey=key.keyboard.c" \
+    || fail "a fresh package did not report the default key.saveToolbarActivator binding: $status"
+has "$status" "spectatorkey=key.mouse.middle" \
+    || fail "a fresh package did not report the default key.spectatorHotbar binding: $status"
+echo "fresh parsed readback: key.attack bound to its default key.mouse.left, key.chat to key.keyboard.t, key.debug.overlay to key.keyboard.f3, key.saveToolbarActivator to key.keyboard.c, key.spectatorHotbar to key.mouse.middle"
 
 say "the registered K key opens a screen with the jar's four button texts"
 ctl key k tap >/dev/null; ctl wait 3 >/dev/null
@@ -345,6 +358,224 @@ has "$reply" "attackkey=key.mouse.left" \
     || fail "reset-category multiplayer wrongly touched key.attack: $reply"
 echo "parsed readbacks after the multiplayer reset: chatkey=key.keyboard.t attackkey=key.mouse.left (default restored)"
 
+# ---- Slice 0.1.7: creative/spectator/debug get their in-game purge legs ----
+# Unit-proven since 0.1.6, multiplayer-only in game so far. Each leg resets
+# its category first (the widget purge-all above unbound every category),
+# selects the category by widget click, purges it by widget click, and
+# asserts its own parsed token unbound with attackkey/chatkey untouched;
+# a reset then restores the pin default.
+say "catpurges: the debug widget purges key.debug.overlay only, reset restores key.keyboard.f3"
+reply=$(line reset-category debug); echo "debug reset before the widget purge: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the widget purge: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the widget purge: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the widget purge: $reply"
+echo "parsed readbacks before the debug widget purge: debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t"
+line open >/dev/null
+ctl wait 3 >/dev/null
+[ "$(screen_now)" = mod ] || fail "the open command did not reopen the mod screen for the debug leg (screen=$(screen_now))"
+ui=$(ctl ui)
+echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+debug_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "debug") | .id' | head -1)
+purge_cat_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+echo "debug widget id: $debug_id purge-category id: $purge_cat_id"
+[ -n "$debug_id" ] && [ -n "$purge_cat_id" ] \
+    || fail "a debug-leg widget id was missing from the parsed ui"
+ctl click "$debug_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the debug widget click: $status"
+has "$status" "category=debug" || fail "the debug widget did not select debug: $status"
+has "$status" "purged=-" || fail "a bare debug selection purged something: $status"
+ctl click "$purge_cat_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the debug purge-category click: $status"
+has "$status" "purged=debug" || fail "the debug purge was not recorded: $status"
+has "$status" "category=debug" || fail "the selected category changed under the debug purge: $status"
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug purge did not really unbind key.debug.overlay: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug purge wrongly unbound key.attack: $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug purge wrongly unbound key.chat: $status"
+echo "parsed readbacks after the debug purge: debugkey=key.keyboard.unknown attackkey=key.mouse.left chatkey=key.keyboard.t (attack/chat untouched)"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (key.debug.overlay stayed bound after the debug purge)"
+    has "$status" "debugkey=key.keyboard.f3" \
+        || fail "SELFTEST: the debug purge correctly unbound key.debug.overlay (debugkey=key.keyboard.unknown)"
+    fail "SELFTEST: key.debug.overlay wrongly stayed bound after the debug purge"
+fi
+ctl screenshot "$EV/raw/categorywidget-after-debug-purge.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/categorywidget-after-debug-purge.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen after the debug leg (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore the default key.debug.overlay binding: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat: $reply"
+echo "parsed readbacks after the debug reset: debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (default restored)"
+
+say "catpurges: the creative widget purges key.saveToolbarActivator only, reset restores key.keyboard.c"
+reply=$(line reset-category creative); echo "creative reset before the widget purge: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore key.saveToolbarActivator before the widget purge: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category creative wrongly touched key.attack before the widget purge: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category creative wrongly touched key.chat before the widget purge: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category creative wrongly touched key.debug.overlay: $reply"
+echo "parsed readbacks before the creative widget purge: creativekey=key.keyboard.c debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t"
+line open >/dev/null
+ctl wait 3 >/dev/null
+[ "$(screen_now)" = mod ] || fail "the open command did not reopen the mod screen for the creative leg (screen=$(screen_now))"
+ui=$(ctl ui)
+echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+creative_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "creative") | .id' | head -1)
+purge_cat_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+echo "creative widget id: $creative_id purge-category id: $purge_cat_id"
+[ -n "$creative_id" ] && [ -n "$purge_cat_id" ] \
+    || fail "a creative-leg widget id was missing from the parsed ui"
+ctl click "$creative_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the creative widget click: $status"
+has "$status" "category=creative" || fail "the creative widget did not select creative: $status"
+has "$status" "purged=-" || fail "a bare creative selection purged something: $status"
+ctl click "$purge_cat_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the creative purge-category click: $status"
+has "$status" "purged=creative" || fail "the creative purge was not recorded: $status"
+has "$status" "category=creative" || fail "the selected category changed under the creative purge: $status"
+has "$status" "creativekey=key.keyboard.unknown" \
+    || fail "the creative purge did not really unbind key.saveToolbarActivator: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the creative purge wrongly unbound key.attack: $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the creative purge wrongly unbound key.chat: $status"
+has "$status" "debugkey=key.keyboard.f3" \
+    || fail "the creative purge wrongly unbound key.debug.overlay: $status"
+echo "parsed readbacks after the creative purge: creativekey=key.keyboard.unknown debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (key.saveToolbarActivator stayed bound after the creative purge)"
+    has "$status" "creativekey=key.keyboard.c" \
+        || fail "SELFTEST: the creative purge correctly unbound key.saveToolbarActivator (creativekey=key.keyboard.unknown)"
+    fail "SELFTEST: key.saveToolbarActivator wrongly stayed bound after the creative purge"
+fi
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen after the creative leg (screen=$(screen_now))"
+reply=$(line reset-category creative); echo "creative reset: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore the default key.saveToolbarActivator binding: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category creative wrongly touched key.attack: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category creative wrongly touched key.chat: $reply"
+echo "parsed readbacks after the creative reset: creativekey=key.keyboard.c attackkey=key.mouse.left chatkey=key.keyboard.t (default restored)"
+
+say "catpurges: the spectator widget purges key.spectatorHotbar only, reset restores key.mouse.middle"
+reply=$(line reset-category spectator); echo "spectator reset before the widget purge: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore key.spectatorHotbar before the widget purge: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category spectator wrongly touched key.attack before the widget purge: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category spectator wrongly touched key.chat before the widget purge: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category spectator wrongly touched key.debug.overlay: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category spectator wrongly touched key.saveToolbarActivator: $reply"
+echo "parsed readbacks before the spectator widget purge: spectatorkey=key.mouse.middle debugkey=key.keyboard.f3 creativekey=key.keyboard.c attackkey=key.mouse.left chatkey=key.keyboard.t"
+line open >/dev/null
+ctl wait 3 >/dev/null
+[ "$(screen_now)" = mod ] || fail "the open command did not reopen the mod screen for the spectator leg (screen=$(screen_now))"
+ui=$(ctl ui)
+echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+spectator_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "spectator") | .id' | head -1)
+purge_cat_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+echo "spectator widget id: $spectator_id purge-category id: $purge_cat_id"
+[ -n "$spectator_id" ] && [ -n "$purge_cat_id" ] \
+    || fail "a spectator-leg widget id was missing from the parsed ui"
+ctl click "$spectator_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the spectator widget click: $status"
+has "$status" "category=spectator" || fail "the spectator widget did not select spectator: $status"
+has "$status" "purged=-" || fail "a bare spectator selection purged something: $status"
+ctl click "$purge_cat_id" >/dev/null; ctl wait 3 >/dev/null
+status=$(line status); echo "status after the spectator purge-category click: $status"
+has "$status" "purged=spectator" || fail "the spectator purge was not recorded: $status"
+has "$status" "category=spectator" || fail "the selected category changed under the spectator purge: $status"
+has "$status" "spectatorkey=key.keyboard.unknown" \
+    || fail "the spectator purge did not really unbind key.spectatorHotbar: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the spectator purge wrongly unbound key.attack: $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the spectator purge wrongly unbound key.chat: $status"
+has "$status" "debugkey=key.keyboard.f3" \
+    || fail "the spectator purge wrongly unbound key.debug.overlay: $status"
+has "$status" "creativekey=key.keyboard.c" \
+    || fail "the spectator purge wrongly unbound key.saveToolbarActivator: $status"
+echo "parsed readbacks after the spectator purge: spectatorkey=key.keyboard.unknown debugkey=key.keyboard.f3 creativekey=key.keyboard.c attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
+if [ "$SELFTEST" = 1 ]; then
+    say "SELFTEST: assert the impossible (key.spectatorHotbar stayed bound after the spectator purge)"
+    has "$status" "spectatorkey=key.mouse.middle" \
+        || fail "SELFTEST: the spectator purge correctly unbound key.spectatorHotbar (spectatorkey=key.keyboard.unknown)"
+    fail "SELFTEST: key.spectatorHotbar wrongly stayed bound after the spectator purge"
+fi
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen after the spectator leg (screen=$(screen_now))"
+reply=$(line reset-category spectator); echo "spectator reset: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore the default key.spectatorHotbar binding: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category spectator wrongly touched key.attack: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category spectator wrongly touched key.chat: $reply"
+echo "parsed readbacks after the spectator reset: spectatorkey=key.mouse.middle attackkey=key.mouse.left chatkey=key.keyboard.t (default restored)"
+
+# ---- Slice 0.1.7: the debug purge persists across a quit+relaunch ----
+# Purge debug by command, print the schema-2 config, quit, and relaunch on
+# the same game folder: the parsed debugkey must still read unbound with
+# the session counters at zero, then a reset restores key.keyboard.f3.
+say "catpurges persistence: purge debug, quit, relaunch — key.debug.overlay stays unbound (schema-2)"
+reply=$(line purge-category debug); echo "debug purge before the quit: $reply"
+has "$reply" "debugkey=key.keyboard.unknown" \
+    || fail "the debug purge did not unbind key.debug.overlay before the quit: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "the debug purge wrongly unbound key.attack before the quit: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "the debug purge wrongly unbound key.chat before the quit: $reply"
+DEBUG_CONF="$SCRATCH/game/config/keybindspurger/state.toml"
+[ -f "$DEBUG_CONF" ] || fail "the package never registered config/keybindspurger/state.toml"
+echo "config before the debug-persistence quit:"
+sed 's/^/    /' "$DEBUG_CONF"
+debug_conf=$(cat "$DEBUG_CONF")
+has "$debug_conf" "category_schema = 2" || fail "the config did not carry the schema-2 marker: $debug_conf"
+has "$debug_conf" '"debug"' || fail "the config did not record the debug purge: $debug_conf"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+cp "$SCRATCH/game/logs/latest.log" "$EV/e2e-0.1.7-debug-first-launch.log" 2>/dev/null || true
+"$CTL" --socket "$SOCK" launch \
+    --game "$PLAY_GAME" --world KeybindsPurgerE2E --seed 20261125 --creative --offscreen --wait \
+    --game-dir "$SCRATCH/game" --resources "$RES" >/dev/null || fail "the debug-persistence relaunch failed"
+ctl wait-ready 180 >/dev/null || fail "the debug-persistence relaunched world never became ready"
+ctl look 0 0 >/dev/null
+restored_debug=$(line status); echo "status after the debug-persistence relaunch: '$restored_debug'"
+has "$restored_debug" "debugkey=key.keyboard.unknown" \
+    || fail "key.debug.overlay did not stay unbound after the relaunch: $restored_debug"
+has "$restored_debug" "attackkey=key.mouse.left" \
+    || fail "the debug persistence relaunch wrongly unbound key.attack: $restored_debug"
+has "$restored_debug" "chatkey=key.keyboard.t" \
+    || fail "the debug persistence relaunch wrongly unbound key.chat: $restored_debug"
+has "$restored_debug" "seen=0" || fail "the debug-persistence relaunch invented presses: $restored_debug"
+has "$restored_debug" "blocked=0" || fail "the debug-persistence relaunch invented blocked presses: $restored_debug"
+echo "parsed readback after the debug-persistence relaunch: debugkey=key.keyboard.unknown (still unbound, counters 0)"
+reply=$(line reset-category debug); echo "debug reset after the relaunch: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset after the debug-persistence relaunch did not restore key.debug.overlay: $reply"
+echo "parsed readback after the post-relaunch debug reset: debugkey=key.keyboard.f3 (default restored)"
+
 # ---- Slice 0.1.1: the purge rules persist across a relaunch ----
 # The rule under test: `purge-all` is written to config/keybindspurger/state.toml
 # and read back on the next launch, so a purged attack stays purged after a quit.
@@ -466,4 +697,4 @@ echo "block after the reset break: $rebound_block"
     || fail "the restored default binding did not break the block: $rebound_block"
 echo "parsed readback after the post-relaunch reset: attackkey=key.mouse.left and the block broke"
 
-echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the eight category words (movement/gameplay/inventory/misc/multiplayer/creative/spectator/debug), selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); since 0.1.6 multiplayer has its own selection and purge (parsed chatkey=key.keyboard.unknown with attackkey=key.mouse.left untouched after the multiplayer widget purge, chatkey=key.keyboard.t restored by reset-category multiplayer); the unmodded control and the SELFTEST inversion fail"
+echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the eight category words (movement/gameplay/inventory/misc/multiplayer/creative/spectator/debug), selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); since 0.1.6 multiplayer has its own selection and purge (parsed chatkey=key.keyboard.unknown with attackkey=key.mouse.left untouched after the multiplayer widget purge, chatkey=key.keyboard.t restored by reset-category multiplayer); since 0.1.7 debug/creative/spectator have their own in-game purge legs (parsed debugkey/creativekey/spectatorkey=key.keyboard.unknown after each category widget purge with attackkey=key.mouse.left and chatkey=key.keyboard.t untouched, each default key.keyboard.f3/key.keyboard.c/key.mouse.middle restored by its reset, and the debug purge still unbound after a quit+relaunch on the same folder reading the schema-2 config with seen=0 blocked=0); the unmodded control and the SELFTEST inversion fail"
