@@ -501,21 +501,150 @@ per-category rows. Still `not ported`: the five access-widener fields, icon
 packaging. Nothing published by this slice; the orchestrator appends 0.1.3
 to PR #1914.
 
+## 12. Slice 0.1.4 — package the jar icon (2026-12-11, pin 11cd443)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family (the 0.1.3 next slice, done).** Section 6 "not ported: icon
+packaging": the jar ships `icon.png` and the 0.1.3 package carried none.
+No code changed; the icon is carried byte-identical from the jar and the
+version bumps to 0.1.4. Section 6's icon item is closed by this slice;
+the section stays as the historical record.
+
+**Census first (`icon-slice-0.1.4/census-before.log`).** Jar
+`ports/_shared/licence-cache/KeybindsPurger-1.4.0-neoforge-1.21.1.jar`
+(39,710 B): `icon.png` at the root, 25,031 B, sha256
+`6d2655e12c520b414fa6889193de8550543772ba4e8090b65661652f67d2a99f`,
+512x512 — square and inside the pin bounds. Its
+`META-INF/neoforge.mods.toml` declares `license = "MIT"`,
+`authors = "ZedDevStuff"` and `logoFile = "icon.png"`, so the bytes may
+be carried verbatim (rank 0). The delivered 0.1.3 archive (19,557 B,
+sha256 `88e411c575e2555eee9b619decd90b95c48d6f7dfbdc264e1dc82a83ce4316e7`)
+lists 9 entries, no `icon.png` — the fail-capable before picture.
+
+**Pin convention (measured).** Root `icon.png`, no manifest field.
+`ports/_shared/AGENT_MOD_STRUCTURE.md` section 0 lists `icon.png` at the
+package root (optional, square, at most 512x512, at most 256 KiB); the
+pin's `crates/horizon-mod-package/src/icon.rs` lines 4-5 and 20-21
+enforce exactly those bounds, its test at lines 64-82 reads a root
+`icon.png` from folder and archive, and `manifest.rs` validates an entry
+named exactly `icon.png`. In-tree, 18 delivered `.hmod` files carry a
+root `icon.png`; the checked precedents (`imfast`, `torchmaster`,
+`restrictions`) pack their port-root `icon.png` byte-identical and their
+manifests never mention it. The jar's own `logoFile = "icon.png"` agrees.
+Verdict: `ports/keybindspurger/icon.png` at the port root, packed at the
+root, no `horizon-mod.toml` field beyond the version.
+
+**The icon itself (viewed, file read).** A 512x512 image of the vanilla
+Controls screen: `Key Binds` title, the Movement, Gameplay and Inventory
+categories with their Reset buttons, and this mod's own `Purge` buttons
+on the category rows. The jar's logo is a picture of the feature.
+
+**Change.** `icon.png` added at the port root, extracted byte-identical
+from the jar entry; version 0.1.4 in `horizon-mod.toml` and `Cargo.toml`.
+Changelog 0.1.4: package the jar icon.png (512x512 at the package root)
+so the launcher shows a mod icon; version 0.1.3 to 0.1.4; no behaviour
+change.
+
+**Ladder (build-slot, BUILD_LOCAL unset, forwarded compiles).** unit 29
+passed exit 0; clippy exit 0; fmt exit 0; `cargo horizon-mod build` x2
+byte-identical; `check` exit 0 naming 0.1.4/`11cd443`; `fits`
+`11cd443 made for` exit 0; `verify-sdk-package.py` 1/1 exit 0. Package
+`keybindspurger.hmod` 41,005 B, sha256
+`b1950141c77e83faade8c4a46f1ee8e8b8ccc776b5edca301ad0f1be7f985e1d`,
+10 entries, no packed `Cargo.lock`. Logs in
+`icon-slice-0.1.4/` (fresh `sdk-*.log` copies at the evidence top level).
+
+**After census (`icon-slice-0.1.4/census-after.log`).** The 0.1.4
+archive carries root `icon.png` (25,031 B, 512x512) whose sha256 equals
+the jar's (`packed_equals_jar: True`), and the packed bytes equal the
+tree's `icon.png`. Before absent, after present with matching hashes:
+the census leg can fail both ways and does not pass on the 0.1.3 bytes.
+
+**In game (forwarded offscreen legs, pin 11cd443).** Same measured
+infrastructure limit as 0.1.3: the remote box cannot native-build
+(ALSA/udev dev files, no sudo), so the 0.1.4 export was built locally in
+a local slot lease (`launcher-build-local.log` reports `keybindspurger
+0.1.4` on `11cd443`) and rsynced to the remote export dir (sha256
+identical both sides: `horizon-client`
+`61560ea7dc45dc32ebed98f9cc2176ec9efc331922abe9eca70d82f483d24501`,
+`libkeybindspurger.so`
+`e124e3639599aa1ddc36578327f50a504406a74aaad82b80bb2428254b873c73`).
+Legs invoked from the port dir with the launcher env evaluated inside,
+BUILD_LOCAL unset:
+
+- default (`e2e-default.log`): PASS + EXIT:0 on the 0.1.4 export. Parsed
+  `ctl ui` carries the four category widgets and four action buttons;
+  movement click reads `category=movement` with `purged=-`; gameplay
+  click plus purge-category reads `purged=gameplay` and
+  `category=gameplay`; the following `ctl break` leaves the dirt
+  (`block after the purged break: minecraft:dirt`). Carried legs green
+  in the same run: pre-purge break differential, widget purge-all,
+  reset/purge-category by command, non-vanilla, and config persistence
+  across a relaunch (`seen=0 blocked=0`).
+- SELFTEST (`e2e-selftest.log`): FAIL + EXIT:1 as the prior harness
+  defines it (`FAIL: SELFTEST: the movement selection correctly left
+  purged=-`).
+- CONTROL (`e2e-control.log`): FAIL + EXIT:1 on the unmodded game.
+
+**Screenshot (vision, read back).**
+`icon-slice-0.1.4/categorywidget-after-gameplay-purge.png` (the harness
+screenshot, fetched from the remote evidence dir) shows the `Purge
+keybinds` panel: green `category: gameplay`, the four category buttons,
+the four action buttons, and the `config reloaded` notice — agreeing
+with the parsed status lines. The icon's own picture is the jar file
+viewed above; no in-game rendering of the launcher icon is claimed.
+
+**Coverage addition (parity rule).**
+
+| family | proof |
+|---|---|
+| icon packaging | census-before (no `icon.png` in 0.1.3) -> census-after (root `icon.png` in 0.1.4, sha256 equal to the jar's, 512x512); `cargo horizon-mod check` exit 0 at pin `11cd443` validates the pin icon bounds; forwarded default e2e PASS + EXIT:0 on the 0.1.4 export |
+
+Still `blocked(no-controls-row-surface)`: the vanilla Controls-screen
+per-category rows (re-counted 0 in the pin surface during this slice's
+probe). Still `not ported`: the five access-widener fields. Nothing
+published by this slice; the orchestrator appends 0.1.4 to PR #1914.
+
+**Measured finding for the next slice
+(`icon-slice-0.1.4/next-slice-gate-probe.log`).** At pin `11cd443` the
+SDK surface carries `ClientInputClientHost::set_keybind(owner, id, key,
+modifiers) -> bool` ("Rebinds a mapping ... saves settings, and syncs
+live bindings", `client_input.rs:58`) and `all_keybinds()` (line 52).
+The section 2 premise `blocked(no-mapping-write)` was measured at the
+retired pin `0a875da` and no longer holds; `all_keybinds` also lifts
+section 4 deviation 4 (non-vanilla enumeration was limited to the nine
+mappings `mapping()` answers for).
+
 ## Next slice
 
-**Family:** package the jar's icon. The artefact ships `icon.png` (section
-1); the 0.1.3 package's 9 entries carry no `icon.png`, so the launcher shows
-no mod icon for this port.
+**Family:** real unbind through `set_keybind` — replace the session
+suppression fallback (sections 2 and 4) with an actual rebind of each
+purged mapping to its unbound state, and reset-category restoring each
+mapping's default key; enumerate with `all_keybinds()` so
+purge-non-vanilla acts on the real registration list instead of the
+nine mappings `mapping()` answers for.
 
-**Gap line:** section 6 "not ported: … icon packaging".
+**Gap line:** section 6 `blocked(no-mapping-write)` and section 2's API
+gap paragraph — now re-measured liftable at `11cd443`
+(`client_input.rs:52,58` in the probe log); the vanilla Controls row
+stays `blocked(no-controls-row-surface)`, re-checked only at a new pin.
 
-**Why it fits the tier:** still client-ui/client and packaging-only; the
-icon is MIT-licensed jar art (rank 0, section 1), carried like the three
-locale files, with no new code surface.
+**Why it fits the tier:** still client-ui/client; `set_keybind` and
+`all_keybinds` are ClientSetup client-input methods in the same trait
+area the port already calls (`mapping`, `is_down`), and the
+`ClientSetup` access level matches the mod's own screen and command
+paths. The gate must first pin down, from the pin source and not by
+guessing: the valid key name that means unbound, the `modifiers: u32`
+encoding, and reset from each registration's default key.
 
-**In-game assertion:** the unpacked 0.1.3 archive has no `icon.png` and the
-0.1.4 archive carries one whose sha256 equals the jar's `icon.png` (fail-capable
-census leg), `cargo horizon-mod check` stays exit 0 at pin `11cd443`, and the
-forwarded default e2e leg stays PASS + EXIT:0 with the icon present. The
-vanilla Controls row stays `blocked(no-controls-row-surface)` and is
-re-checked only at a new pin.
+**In-game assertion:** click `Purge all keybinds`, then assert the
+parsed binding readback (a status field fed by `all_keybinds()` /
+`mapping()`) shows `key.attack` unbound while a real `ctl break` still
+leaves the dirt; quit and relaunch on the same game folder and assert
+the binding is still unbound (the engine saved the setting — distinct
+from our `state.toml`, whose counters stay `seen=0 blocked=0`); reset
+restores the default key and the break works again. SELFTEST asserting
+the binding survived the reset ends EXIT:1. The forwarded default,
+SELFTEST and CONTROL legs stay PASS / FAIL / FAIL as the harness
+defines them.
