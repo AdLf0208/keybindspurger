@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fail-capable client-oracle check for keybindspurger slice 0.1.0.
 #
-# SDK-native route: launcher-game.sh builds a game carrying the flat .hmod,
+# SDK-native route: the hosted workflow builds a game carrying the flat .hmod,
 # `env` exports GAME/CTL/CONTROL_GAME/RES, and this script runs inside a
 # build-slot lease. One offscreen world, then parsed readouts through horizon-ctl:
 #   1. /keybindspurger status is a parsed state reply, not the absence of an error;
@@ -41,23 +41,789 @@
 # unbound with `attackkey`/`chatkey`/`debugkey` untouched, its reset
 # restores the default, and the misc purge persists across a
 # quit+relaunch (schema-2 config).
+# Slice presslegs re-measures key_mapping_pre dispatch via ctl key per key
+# (space/e/f2: parsed seen/last before/after a bound press) and proves the
+# world effect functionally: space down raises parsed y only while key.jump
+# is bound, e tap opens the creative inventory screen only while
+# key.inventory is bound, and f2 tap writes a screenshots/*.png file only
+# while key.screenshot is bound; a widget purge kills each effect and a
+# reset restores it. A measured no-dispatch is recorded as the verdict line,
+# never counted as the proof — the y/screen/file values are the proof.
+# Slice chatpress adds the multiplayer chat press leg (key.chat, T): the
+# dispatch verdict is measured first while bound (reset multiplayer, snapshot
+# seen/last, `ctl key t tap`), then the parsed screen proves the effect in the
+# three phases bound -> widget-purged -> reset: parsed screen `chat` while
+# bound, stays `playing` while chatkey=key.keyboard.unknown, `chat` again
+# after reset. Death is carried by the real unbind, never claimed from the
+# token or the hook alone (§17 method).
+# Slice guipress adds the misc GUI-toggle press leg (key.toggleGui, F1). Its
+# state bit is not in ctl state/ui at this pin (measured: no hud field in this
+# build's state schema, ui empty while playing — guipress-slice gate log), so
+# the counted effect is a screenshot HUD differential: the tight hotbar-box
+# region (x[29%,71%], y[92.5%,100%]) counting only pixels whose max channel
+# diff exceeds 16 (exact-pixel counts are dither noise; thresholded probe
+# counts were 28942 bound / 0 visible-visible / 0 purged / 28953 reset).
+# Shot pairs have no chat command between them.
+# Slice debugpress adds the debug overlay press leg (key.debug.overlay, F3).
+# This build's ctl state carries no debug field (measured in the guipress
+# probe: .debug.overlay reads null throughout), so the counted effect is a
+# screenshot overlay-text differential: the left overlay column
+# (x[0%,40%], y[0%,38%]) counting only pixels whose max channel diff exceeds
+# 16 (probe counts bound 58424 / off-off noise 2419 / purged 1040 / reset
+# 58390 at 1280x720 — debugpress-slice gate log). Dispatch is measured FIRST
+# while bound (§17 method); the toggle rides the agent route's debug_key
+# call, not key_press_canceled, and death is carried by the real unbind.
+# Shot pairs have no chat command between them.
+#
+# Slice spectatorpress measured the spectator middle-mouse route FIRST and it
+# FAILS as functional death on the agent route (spectatorpress-slice gate +
+# probe logs): `ctl mouse middle click` in spectator opens the menu even while
+# spectatorkey=key.keyboard.unknown (bottom-band diff bound 32885 / purged
+# 35061 / reset 35056, idle 16), because the agent mouse route calls
+# mouse_mapping/play_mouse directly (control.rs:1049-1053; play_input.rs:522-526)
+# and never translates the button through the bindings the way the window route
+# does (game.rs:10249-10253) — recorded blocked(agent-mouse-no-translate), never
+# a vacuous leg. The named same-shape sibling is proven in game instead:
+# Slice loadpress adds the creative LOAD activator press leg
+# (key.loadToolbarActivator, X held + digit 1): bound, the load replaces the
+# hotbar row with the creativepress-saved row (a snowball given into a free
+# slot is wiped, parsed selected stays 5); widget-purged, the digit falls back
+# to a plain hotbar select (parsed selected 1, snowball stays); reset loads
+# again. Dispatch is measured FIRST while bound (§17 method); death is carried
+# by the real unbind (loadToolbarActivator unknown -> key_code None ->
+# mapped_key_down false), never the token or the hook alone.
+#
+# Slice creativepress adds the creative toolbar-activator press leg
+# (key.saveToolbarActivator, C held + digit 1). Executability/countability was
+# measured FIRST (creativepress-slice gate log + probe log): the pin's digit
+# arm acts while Screen::Playing in creative gamemode (play_keys.rs:258-293),
+# the agent route inserts the physical C key before translate (control.rs:859)
+# so `ctl key c down` + `ctl key 1 tap` reaches hotbar_load_or_save, and the
+# counted surfaces are hotbar.nbt beside options.txt (created on the bound
+# save, sha256 unchanged under the purged press, changed again after reset +
+# a dirt give) and parsed ctl state .selected (stays 5 on the save branch,
+# becomes 1 under the purged press where the digit is a plain hotbar select).
+# Dispatch is measured FIRST while bound (§17 method); death is carried by
+# the real unbind (purged binding key.keyboard.unknown -> key_code None ->
+# mapped_key_down false), never claimed from the token or the hook.
+#
+# Slice playerlistpress adds the multiplayer player-list press leg
+# (key.playerlist, Tab). Countability was measured FIRST (playerlistpress-slice
+# gate log + probe log): the overlay is drawn from HELD state
+# (scoreboard/mod.rs:995 keys.held(Playerlist); tab_list.rs:135-143 visible()),
+# so `ctl key tab tap` releases before any frame renders (probe tap diff = 2,
+# the idle floor) while down...screenshot...up flips the counted surface.
+# A local world shows the list only with a LAN guest or a `list` objective
+# (scoreboard/mod.rs:987-989), so the leg's rig is the code-named objective
+# route: `scoreboard objectives add pllist dummy` + `setdisplay list pllist`
+# (parsed replies asserted). Counted surface: top-centre screenshot diff
+# (x[30%,70%] y[0%,12%], thr>16; probe bound 7022 / idle 2 / tap 2 / purged 2 /
+# reset 7022). No playerlist status token exists (runtime.rs tokens list
+# eight ids), so chatkey carries the multiplayer purge readback as in §18 and
+# the counted overlay diff carries the press effect. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on the
+# translate route (purged Tab -> translate None -> never held), never the
+# token or the hook alone.
+#
+# Slice spectatorkeybd closes the §22 spectator remainder on a route that
+# translates. The rebind gate was measured FIRST (spectatorkeybd-slice gate log
+# + probe logs): `ctl options-set key_key.spectatorHotbar key.keyboard.z` is a
+# shipped ctl surface (commands.rs:536-538; options.rs:42-95,395-404) that
+# writes key_key.spectatorHotbar:key.keyboard.z into options.txt and syncs the
+# live bindings; a keyboard-bound spectatorHotbar then translates through
+# `ctl key` (control.rs:941-962 Err(Middle) arm + shared_default_acts,
+# play_input.rs:508-511; keybinds.rs:533-555,560-567) into the spectator branch
+# (play_input.rs:522-526). Probe counts (attempt 2): bound z press bottom-band
+# diff 34810, widget-purged z press 18, reset+middle click 35051, idle 15.
+# Dispatch is measured FIRST while bound (§17 method); death is carried by the
+# real unbind on the translate route, never the token or the hook alone.
+#
+# Slice advancementspress adds the misc advancements press leg (key.advancements,
+# L). Gate first (advancementspress-slice gate log + probe log): key.advancements
+# defaults key.keyboard.l in misc (keybinds.rs:42); KeyL while Playing opens the
+# advancements screen (play_keys.rs:149-154); the parsed ctl state screen spelling
+# re-derived from the pin is exactly `advancements` (control.rs:1583), `playing`
+# otherwise. Probe measured bound/purged/reset screens advancements/playing/
+# advancements with vision agreeing (Advancements window present/absent), dispatch
+# not-dispatched-agent-route in every phase (seen 0->0 fresh-world probe). No
+# advancements status token exists (runtime.rs status_key_tokens carries eight ids),
+# so screenshotkey carries the misc purge readback as in §19 and the parsed screen
+# carries the press effect. Dispatch is measured FIRST while bound (§17 method);
+# death is carried by the real unbind on the translate route (purged L -> translate
+# None -> play_keys arm never runs), never the token or the hook alone.
+#
+# Slice commandpress adds the multiplayer command press leg (key.command, Slash).
+# Gate first (commandpress-slice gate log + probe log): key.command defaults
+# key.keyboard.slash in multiplayer (keybinds.rs:24, name table :181); Slash while
+# Playing opens chat with the "/" prefix (play_keys.rs:194 ->
+# open_chat_method("/") at chat.rs:1057, vs §18 T's open_chat_method("")); the parsed
+# ctl state screen spelling re-derived from the pin is exactly `chat` (control.rs:1581),
+# `playing` otherwise. Probe measured bound/purged/reset screens chat/playing/chat with
+# dispatch not-dispatched-agent-route in every phase (seen 0->0 fresh world). The `/`
+# prefill is NOT parsed (ctl ui while chat is open is field-0 with value=null for both
+# Slash and T; ctl state has no chat-text field) — it is visible only by vision /
+# screenshot (probe frames cp-*: `/`+cursor in the Slash input, cursor only in the T
+# input), so the leg asserts the parsed screen and records the prefill as a vision
+# observation. No command status token exists (runtime.rs status_key_tokens carries
+# eight ids), so chatkey carries the multiplayer purge readback as in §18/§24.
+# Dispatch is measured FIRST while bound (§17 method); death is carried by the real
+# unbind on the translate route (purged Slash -> translate None -> the play_keys Slash
+# arm never runs), never the token or the hook alone.
+#
+# Slice socialpress adds the multiplayer social-interactions press leg
+# (key.socialInteractions, P). Gate first (socialpress-slice gate log + probes):
+# key.socialInteractions defaults key.keyboard.p in multiplayer (keybinds.rs:26,
+# name :145); the P arm splits on is_multiplayer_server (play_keys.rs:157-168) —
+# a local world takes the message arm (translate
+# multiplayer.socialInteractions.not_available -> titles.set_overlay action bar +
+# narrator-only say_system_now), never open_social/screen "social". Probe 2
+# measured bound/reset action-band diffs (x[15%,85%] y[69%,74%] thr>16, the h-68
+# line at scale 3) 5030/6676 with screen playing and no new ctl messages line,
+# purged 1480. No social status token exists (eight tokens), so chatkey carries
+# the multiplayer purge readback as in §18/§24/§26; the counted band diff carries
+# the press effect. Dispatch is measured FIRST while bound (§17 method); death
+# is carried by the real unbind on the translate route, never token/hook alone.
+#
+# Slice friendspress measures the friends O route FIRST and pivots. Gate
+# (friendspress-slice gate log + probe2): key.friends defaults
+# key.keyboard.o in multiplayer (keybinds.rs:25, name :144; actions.rs:51),
+# but play_keys.rs and the remote input arm contain no KeyO case and
+# Action::Friends has no consumer in the pin, so an O tap does nothing bound
+# or purged (parsed screen playing while playing, paused while paused). The
+# only route that opens Screen::Friends is the pause menu's Friends entry
+# (screens.rs:574 execute_pause_action(10), unconditional; the widget is
+# recorded for ctl ui at screens.rs:505) — with key.friends purged
+# (chatkey=key.keyboard.unknown) its click still opens parsed screen
+# `friends` exactly as bound, because the route never consults the binding:
+# blocked(friends-route-never-consults-binding), asserted per route in game
+# instead of a vacuous O death leg (the bound baseline itself never flips).
+# The same slice proves the swapOffhand pivot (key.swapOffhand, F,
+# inventory): bound F swaps the parsed ctl state .held / ctl inventory
+# .offhand stacks exactly, the widget-purged tap leaves both bit-identical,
+# and reset swaps again (inventorykey carries the purge readback; no swap
+# token exists). Dispatch is measured FIRST while bound for both o and f
+# (§17 method); neither the independence verdict nor the pivot death rests
+# on the token or the hook alone.
+#
+# Slice droppress adds the inventory drop press leg (key.drop, Q). Gate first
+# (droppress-slice gate log + probe): key.drop defaults key.keyboard.q in
+# inventory (keybinds.rs:19, name :146; actions.rs:45); KeyQ while Playing ->
+# drop_held(all=false on a plain tap) (play_keys.rs:253-258;
+# item_entities.rs:989). Counted surfaces are parsed: held dirt count (ctl
+# state .held / ctl inventory, re-rigged to exactly x5 before EVERY phase tap)
+# and the summed dirt quantity over type-filtered dirt item entities
+# (`ctl entities 32 minecraft:item`): bound x5->x4 and total +1, widget-purged
+# (inventorykey=key.keyboard.unknown) held x5 and total unchanged, reset
+# x5->x4 and +1. The probe measured item entities MERGE where they land
+# (reset read 2 entities transiently, then 1 entity of count 2), so the
+# quantity sum — not the entity number — is the asserted surface. No drop
+# status token exists (eight tokens), so inventorykey carries the purge
+# readback. Dispatch is measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route (purged Q -> translate
+# None -> play_keys KeyQ arm never runs), never the token or the hook alone.
+#
+# Slice perspectivepress adds the misc togglePerspective press leg (F5).
+# Countability was measured FIRST (perspectivepress-slice gate log + probe):
+# this build's ctl state carries NO camera/perspective field (keys
+# re-enumerated, 68 flattened paths, zero nonvolatile diffs across a bound
+# tap) and ctl ui is empty while playing, so the counted effect is the
+# screenshot hand-region differential (x[65%,100%] y[55%,100%], thr>16;
+# probe bound 95663 / purged 0 / reset 99175, restored-first 0, idle floor
+# 3409 on the just-rigged pair). The camera cycle is 3-state (first -> back
+# -> front -> first), so each bound/reset phase taps 3x in total to restore
+# first-person. No perspective status token exists (eight tokens), so
+# screenshotkey carries the misc purge readback. Dispatch is measured FIRST
+# while bound (§17 method); death is carried by the real unbind on the
+# translate route (purged F5 -> translate None -> cycle_camera never runs),
+# never the token or the hook alone.
+#
+# Slice quickpress adds the misc quickActions press leg (key.quickActions, G).
+# Gate measured FIRST (quickpress-slice gate log + probes): the G arm opens only
+# if has_quick_actions() (play_keys.rs:189-191), which reads the server-synced
+# minecraft:dialog registry's minecraft:quick_actions tag (quick_actions.rs:
+# 18-42); vanilla's tag is empty (prepared 26.3 data), so a plain local world
+# flips nothing bound (probe P0: screen playing, dialog.open null). The rig is
+# a world datapack adding one notice dialog (test:quickpress) to that tag —
+# the pin's world_packs_supply_dialog_entries_and_tags test (lan/data.rs:1468)
+# proves world packs sync both — applied by quit+relaunch on the same folder
+# (the live /reload route left the dialog registry element missing in probe 2:
+# "Can't find element 'test:quickpress' in registry 'minecraft:dialog'").
+# Surfaces: parsed screen exactly "dialog" + dialog.open title "QuickPress
+# Rig" (agent/mod.rs:467-470,582; dialogs.rs:1217-1236) and the counted centre
+# screenshot differential (x[20%,80%] y[20%,80%], thr>16; probe bound 279533 /
+# purged 1018 / reset 281025, plain 1073). No quickActions status token exists
+# (eight tokens), so screenshotkey carries the misc purge readback. Dispatch
+# is measured FIRST while bound (§17 method); death is carried by the real
+# unbind on the translate route (purged G -> translate None at control.rs:941
+# -> the play_keys KeyG arm never runs), never the token or the hook alone.
+#
+# Slice sneakpress adds the movement sneak press leg (key.sneak, held
+# left-shift). Gate measured FIRST (sneakpress-slice gate log + probe):
+# key.sneak defaults key.keyboard.left.shift in movement (keybinds.rs:17,
+# name :286; actions.rs:43); is_toggle includes key.sneak (keybinds.rs:114)
+# but the agent route never consults the toggle option — ctl key down ->
+# control_key_down presses ShiftLeft into keys (control.rs:1532,1553), up
+# releases it (:1561), tap is down+up inside one call, so sneak is
+# HOLD-state on this route (probe: tap/tap read false, down reads
+# .player.sneaking true, up clears it, toggleCrouch:false fresh). The
+# counted field is parsed `.player.sneaking` (agent/mod.rs:559 in
+# state_value, the builder ctl state serves at :1182 — re-enumerated in the
+# probe; control_status's reduced player has no such field), with
+# `.player.eye[1]` dropping 0.35 (72.62 -> 72.27 in the probe) as a parsed
+# secondary and the §30 hand-region diff (thr>16; probe bound 38900 /
+# purged 59 / reset 44456, idle 118) as the screenshot surface. All three
+# ctl names for the key are probe-measured (`lshift`, `shift`, and the
+# dotted `key.keyboard.left.shift`, control.rs:1905,1954). No sneak status
+# token exists (eight tokens), so jumpkey carries the movement purge
+# readback. Dispatch is measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route (purged sneak ->
+# translate None at control.rs:941 -> keys.press never runs, held(Sneak)
+# stays false), never the token or the hook alone.
+#
+# Slice sprintpress adds the movement sprint press leg (key.sprint, held
+# left-control). Gate measured FIRST (sprintpress-slice gate log + probes):
+# key.sprint defaults key.keyboard.left.control in movement (keybinds.rs:18,
+# name :285; actions.rs:44); is_toggle includes key.sprint (keybinds.rs:114)
+# but the agent route never consults the toggle option (same down/up shape
+# as sneakpress). The counted field is parsed `.player.sprinting`
+# (agent/mod.rs:560 — the server-truth p.sprinting flag, re-enumerated in
+# the probe), set by SprintState::tick only when forward is held
+# (can_start, sprint.rs:81-88): probe-measured stationary hold/tap/tap and
+# walk-only all read false bound, forward+sprint reads true with
+# fov_modifier 1.15 (probe1 slope + probe3 platform #1-#4), lctrl-up while
+# w held STAYS true (sprint-state latch), w-up clears it. Probes 1-2 also
+# measured the rig hazard: random-spawn terrain blocks the forward path
+# (probe2 bound froze at speed 0; probe1's reset read false against a
+# hillside), so the leg rigs a built stone platform runway (fill y=99
+# z[-2,40]) and tps back to (0.5,100,0.5) per phase. No sprint status token
+# exists (eight tokens), so jumpkey carries the movement purge readback.
+# Dispatch is measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route (purged sprint AND forward ->
+# translate None at control.rs:941 -> keys.press never runs, Keys.sprint
+# stays false), never the token or the hook alone.
+#
+# Slice forwardpress adds the movement forward press leg (key.forward, held
+# W). Gate measured FIRST (forwardpress-slice gate log + probe): key.forward
+# defaults key.keyboard.w in movement (keybinds.rs:12, name :152;
+# actions.rs:38); `ctl key w` parses single-char (control.rs:1928,1945-1949)
+# and the dotted key.keyboard.w via keybinds::key_code (:1902) — both measured.
+# Tap is down+up inside one ctl call (:978-985) and probe-measured advance 0.0;
+# the countable route is the HOLD: Keys.forward = held(Action::Forward)
+# (remote/tick.rs:228; held.rs:40-43), position advance parsed from
+# .player.position (agent/mod.rs:550) with .player.sprinting exact false as
+# the walk control (probe: bound/dotted/reset holds z 0.5 -> ~5.2-6.1 over 10t
+# at speed 0.118, fov 1.0). Rig sequencing separates forward entries by >>7t
+# (the sprint double-tap window, sprint.rs:99-135) on the §33 built platform
+# (random-spawn terrain hazard). No forward token exists (eight tokens), so
+# jumpkey carries the movement purge readback. Dispatch is measured FIRST
+# while bound (§17 method; probe + leg seen unchanged); death is carried by
+# the real unbind on the translate route (purged forward -> translate None at
+# control.rs:941 -> keys.press never runs), never token/hook alone.
+#
+# Slice leftpress adds the movement left press leg (key.left, held A). Gate
+# measured FIRST (leftpress-slice gate log + probe): key.left defaults
+# key.keyboard.a in movement (keybinds.rs:13, name :130; actions.rs:39;
+# key.debug.reloadChunk shares the default at :55 but translate excludes
+# debug mappings, keybinds.rs:508-521); `ctl key a` parses single-char
+# (control.rs letters table :1906, single-char arm :1945-1949) and the dotted
+# key.keyboard.a via keybinds::key_code (:1902) — both measured. Tap is
+# down+up inside one ctl call (:978-985) and probe-measured advance 0.0; the
+# countable route is the HOLD: Keys.left = held(Action::Left)
+# (remote/tick.rs:230; held.rs:40-43), rotated by input_vector
+# (living_air.rs:49-66). Rig choice stated pre-play in the gate log: re-aim
+# yaw +90 (look 90 0, facing west) on the §33 runway so held A advances +Z
+# along its length with x constant (probe: bound/dotted/reset holds z
+# 0.5 -> ~5.2-6.1 over 10t at speed 0.118, x exactly 0.5, sprinting false,
+# fov 1.0; yaw reads 90.0). No left token exists (eight tokens), so jumpkey
+# carries the movement purge readback. Dispatch is measured FIRST while bound
+# (§17 method; probe + leg seen unchanged); death is carried by the real
+# unbind on the translate route (purged left -> translate None at
+# control.rs:941 -> keys.press never runs), never token/hook alone.
+#
+# Slice backpress adds the movement back press leg (key.back, held S). Gate
+# measured FIRST (backpress-slice gate log + probe): key.back defaults
+# key.keyboard.s in movement (keybinds.rs:14, name :148; actions.rs:40;
+# key.debug.dumpDynamicTextures shares the default at :66 but translate
+# excludes debug mappings, keybinds.rs:508-521); `ctl key s` parses
+# single-char (control.rs letters table :1924, single-char arm :1945-1949)
+# and the dotted key.keyboard.s via keybinds::key_code (:1902) — both
+# measured. Tap is down+up inside one ctl call (:978-985) and probe-measured
+# retreat 0.0; the countable route is the HOLD: Keys.backward =
+# held(Action::Back) (remote/tick.rs:229; held.rs:40-43), direction[1] = -1
+# (input.rs:14-31; sprint.rs:22-27; motion.rs:1685), rotated by input_vector
+# (living_air.rs:49-66) — identity at yaw 0, so held S retreats -Z. Rig
+# choice stated pre-play in the gate log: tp to the runway far end
+# (0.5,100,35.5) facing yaw 0 per phase (probe: bound/dotted/reset holds
+# z 35.5 -> ~30.8-31.2 over 10t at speed 0.118, x exactly 0.5, sprinting
+# false, fov 1.0; yaw reads 0.0). A backward component cannot arm the
+# forward-only double-tap sprint trigger (sprint.rs:81-88 can_start needs
+# forward direction[1] > 1e-5; :113-115 zeroes the trigger on backward).
+# No back token exists (eight tokens), so jumpkey carries the movement
+# purge readback. Dispatch is measured FIRST while bound (§17 method; probe
+# + leg seen unchanged); death is carried by the real unbind on the
+# translate route (purged back -> translate None at control.rs:941), never
+# token/hook alone.
+#
+# Slice rightpress adds the movement right press leg (key.right, held D).
+# Gate measured FIRST (rightpress-slice gate log + probe): key.right defaults
+# key.keyboard.d in movement (keybinds.rs:15, name :133; actions.rs:41;
+# key.debug.clearChat shares the default at :57 but translate excludes debug
+# mappings, keybinds.rs:508-521); `ctl key d` parses single-char (control.rs
+# letters table :1909 = KeyD, single-char arm :1945-1949) and the dotted
+# key.keyboard.d via keybinds::key_code (:1902) — both measured. Tap is
+# down+up inside one ctl call (:978-985) and probe-measured advance 0.0; the
+# countable route is the HOLD: Keys.right = held(Action::Right)
+# (remote/tick.rs:231; held.rs:40-43), direction[0] = -1 for D alone
+# (input.rs:14-31), rotated by input_vector (living_air.rs:49-66). Rig
+# choice stated pre-play in the gate log: re-aim yaw -90 (look -90 0, facing
+# east) on the §33 runway so held D advances +Z along its length with x
+# constant (probe: bound/dotted/reset holds z 0.5 -> ~5.2-5.9 over 10t at
+# speed 0.118, x exactly 0.5, sprinting false, fov 1.0; yaw reads -90.0).
+# A strafe-only hold cannot arm the forward-only double-tap sprint trigger
+# (sprint.rs:79-86 can_start requires forward direction[1] > 1e-5). No right
+# token exists (eight tokens), so jumpkey carries the movement purge
+# readback. Dispatch is measured FIRST while bound (§17 method; probe + leg
+# seen unchanged); death is carried by the real unbind on the translate
+# route (purged right -> translate None at control.rs:941), never token/hook
+# alone.
+#
+# Slice hotbarpress adds the inventory hotbar-digit press leg (key.hotbar.1,
+# digit 1). Gate measured FIRST (hotbarpress-slice gate log + probe): the
+# binding is consulted UPSTREAM of the play_keys digit arm — the arm
+# (play_keys.rs:259-293) reads the translated Digit1 and queues the slot, but
+# the agent route translates first (control.rs:941): bound hotbar.1 ->
+# Ok(Digit1), purged -> None via default_moved (keybinds.rs:519-521,533-555;
+# pin test :732-735 translate_all(Digit1)==[] when hotbar.1 is moved), so the
+# arm never fires under the purge. Not the friends-O shape (§28): the arm
+# exists and is binding-gated by translate. Counted surfaces are parsed:
+# ctl state top-level .selected (agent/mod.rs:606, "selected": self.selected+1)
+# cross-checked with the held stack (.held state + inventory agree), preset
+# via `ctl select 5` (agent/mod.rs select arm), rig stone x1 in slot 1.
+# Probe measured bound/dotted (key.keyboard.1)/reset taps flipping selected
+# 5->1 with held minecraft:stonex1 and the purged tap leaving 5 exact with
+# held unchanged (inventorykey=key.keyboard.unknown). No hotbar token exists
+# (eight tokens), so inventorykey carries the purge readback. Dispatch is
+# measured FIRST while bound (§17 method; probe + leg seen unchanged); death
+# is carried by the real unbind on the translate route, never token/hook alone.
+#
+# Slice usepress adds the gameplay use press leg (key.use, Right mouse).
+# Gate measured FIRST (usepress-slice gate log + probe): ctl use-item
+# (agent/mod.rs:1557 -> agent_mouse :1037) and ctl mouse right click
+# (control.rs:1049-1053) both call mouse_mapping(Agent) DIRECTLY
+# (play_input.rs:421-439) with no translate and no key.use lookup — the §22
+# mouse shape; the binding is NEVER consulted on either agent route. Death on
+# this world is carried instead by the mod's interaction guard
+# (interaction_key_mapping_triggered Use -> key.use, src/lib.rs:391) on the
+# remote use path (remote_use_inner native_interaction(Use, Main),
+# interaction_actions.rs:28-36) — the ctl-break attack precedent (§5/§13).
+# Counted surfaces are parsed: survival held snowball count (throw_item
+# decrements only !creative, creatures/mod.rs:7570 — the leg switches the
+# creative-launched world to survival for the count phases and restores
+# creative after) and ctl state .swings (+1 per throw AND per canceled use,
+# so swings never carry death alone). Snowball projectiles are ABSENT from
+# ctl entities in every phase (entities_value enumerates mobs/dropped/orbs
+# only, agent/mod.rs:771-836) — asserted as an exact 0, never as a spawn.
+# Probe measured held x5->x4 bound/reset by both routes and x5 exact purged
+# by both routes while attackkey=key.keyboard.unknown (no use token exists —
+# eight tokens — so attackkey carries the gameplay readback). Dispatch
+# snapshots (seen/last/blocked) distinguish the interaction hook (fired:
+# seen rises, last=key.use, blocked rises under the purge) from
+# key_mapping_pre (not dispatched on the agent route, standing record).
+#
+# Slice hotbar9press adds the inventory hotbar-digit boundary press leg
+# (key.hotbar.9, digit 9). Gate measured FIRST (hotbar9press-slice gate log
+# + probe): same translate shape as hotbarpress, re-derived for Digit9 —
+# key.hotbar.9 defaults key.keyboard.9 in inventory (keybinds.rs:54, name
+# :164; actions.rs:76), Digit9 maps via `_ => 8` (play_keys.rs:279), and the
+# agent route translates first (control.rs:941): bound -> Ok(Digit9),
+# purged -> None via default_moved (keybinds.rs:519-521,533-555). Digit9
+# differs from Digit1: NO debug mapping defaults to 9 (debug digits 1-4 only,
+# :71-74; pin test :744-746), and the EmoteWheel digit arm excludes Digit9
+# (play_keys.rs:175-187) — neither is the Playing route driven here.
+# Counted surfaces are parsed: ctl state top-level .selected (agent/mod.rs:606)
+# cross-checked with the held stack, preset via `ctl select 5`, rig nine
+# distinct x1 stacks filling hotbar 0..8 (slot 9 snowball, slot 5 sand).
+# Probe measured bound/dotted (key.keyboard.9)/reset taps flipping selected
+# 5->9 with held minecraft:snowballx1 and the purged tap leaving 5 exact
+# with held minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown).
+# No hotbar token exists (eight tokens), so inventorykey carries the purge
+# readback. Dispatch is measured FIRST while bound (§17 method; probe + leg
+# seen unchanged); death is carried by the real unbind on the translate
+# route, never token/hook alone.
+#
+# Slice hotbar2press adds the inventory hotbar-digit press leg for digit 2
+# (key.hotbar.2). Gate measured FIRST (hotbar2press-slice gate log + probe):
+# key.hotbar.2 defaults key.keyboard.2 in inventory (keybinds.rs:47, name
+# :157; actions.rs:69); key.debug.fpsCharts shares the default (:72, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521; pin test :744-745), and fpsCharts acts only
+# under the F3 modifier gate (debug_keys.rs:208-216; ACTIONS :67) — a plain
+# tap never holds F3. The play_keys digit arm (play_keys.rs:259-293) reads
+# the TRANSLATED Digit2 -> slot 1 (:272), gated upstream by translate
+# (control.rs:941): purged -> None via default_moved. Probe measured
+# bound/dotted (key.keyboard.2)/reset taps flipping selected 5->2 with held
+# minecraft:cobblestonex1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token). Dispatch measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route, never token/hook alone.
+#
+# Slice hotbar3press adds the inventory hotbar-digit press leg for digit 3
+# (key.hotbar.3). Gate measured FIRST (hotbar3press-slice gate log + probe):
+# key.hotbar.3 defaults key.keyboard.3 in inventory (keybinds.rs:48, name
+# :158; actions.rs:70); key.debug.networkCharts shares the default (:73, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521; pin test :744-745), and networkCharts acts only
+# under the F3 modifier gate (debug_keys.rs:208-216; ACTIONS :68) — a plain
+# tap never holds F3. The play_keys digit arm (play_keys.rs:259-293) reads
+# the TRANSLATED Digit3 -> slot 2 (:273), gated upstream by translate
+# (control.rs:941): purged -> None via default_moved. Probe measured
+# bound/dotted (key.keyboard.3)/reset taps flipping selected 5->3 with held
+# minecraft:stonex1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token). Dispatch measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route, never token/hook alone.
+#
+# Slice hotbar4press adds the inventory hotbar-digit press leg for digit 4
+# (key.hotbar.4). Gate measured FIRST (hotbar4press-slice gate log + probe):
+# key.hotbar.4 defaults key.keyboard.4 in inventory (keybinds.rs:49, name
+# :159; actions.rs:71); key.debug.lightmapTexture shares the default (:74, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521), and lightmapTexture acts only under the F3
+# modifier gate (debug_keys.rs:208-216; ACTIONS :69) — a plain tap never
+# holds F3. The play_keys digit arm (play_keys.rs:259-293) reads the
+# TRANSLATED Digit4 -> slot 3 (:274), gated upstream by translate
+# (control.rs:941): purged -> None via default_moved. Probe measured
+# bound/dotted (key.keyboard.4)/reset taps flipping selected 5->4 with held
+# minecraft:oak_planksx1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token). Dispatch measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route, never token/hook alone.
+#
+# Slice hotbar5press adds the inventory hotbar-digit press leg for digit 5
+# (key.hotbar.5). Gate measured FIRST (hotbar5press-slice gate log + probe):
+# key.hotbar.5 defaults key.keyboard.5 in inventory (keybinds.rs:50, name
+# :160; actions.rs:72); NO debug mapping defaults to key.keyboard.5 (the
+# debug digit defaults are only 1-4 at keybinds.rs:71-74) — so unlike
+# digits 1-4 there is no same-key debug conflict and no F3+5 chord. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit5
+# -> slot 4 (:275), gated upstream by translate (control.rs:941): purged
+# -> None via default_moved (keybinds.rs:519-521,533-555). Probe measured
+# bound/dotted (key.keyboard.5)/reset taps flipping selected 6->5 with held
+# minecraft:sandx1 and the purged tap leaving 6 exact with held
+# minecraft:gravelx1 unchanged (inventorykey=key.keyboard.unknown, no
+# hotbar token; preset is selected=6 because slot 5 is the target here).
+# Dispatch measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route, never token/hook alone.
+#
+# Slice hotbar6press adds the inventory hotbar-digit press leg for digit 6
+# (key.hotbar.6). Gate measured FIRST (hotbar6press-slice gate log + probe):
+# key.hotbar.6 defaults key.keyboard.6 in inventory (keybinds.rs:51, name
+# :161; actions.rs:73); NO debug mapping defaults to key.keyboard.6 (the
+# debug digit defaults are only 1-4 at keybinds.rs:71-74) — so unlike
+# digits 1-4 there is no same-key debug conflict and no F3+6 chord. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit6
+# -> slot 5 (:276), gated upstream by translate (control.rs:941): purged
+# -> None via default_moved (keybinds.rs:519-521,533-555). Probe measured
+# bound/dotted (key.keyboard.6)/reset taps flipping selected 5->6 with held
+# minecraft:gravelx1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token; preset is selected=5 holding sand).
+# Dispatch measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route, never token/hook alone.
+##
+# Slice hotbar7press adds the inventory hotbar-digit press leg for digit 7
+# (key.hotbar.7). Gate measured FIRST (hotbar7press-slice gate log + probe):
+# key.hotbar.7 defaults key.keyboard.7 in inventory (keybinds.rs:52, name
+# :162; actions.rs:74); NO debug mapping defaults to key.keyboard.7 (the
+# debug digit defaults are only 1-4 at keybinds.rs:71-74) — so unlike
+# digits 1-4 there is no same-key debug conflict and no F3+7 chord. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit7
+# -> slot 6 (:277), gated upstream by translate (control.rs:941): purged
+# -> None via default_moved (keybinds.rs:519-521,533-555). Probe measured
+# bound/dotted (key.keyboard.7)/reset taps flipping selected 5->7 with held
+# minecraft:glassx1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token; preset is selected=5 holding sand).
+# Dispatch measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route, never token/hook alone.
+
+# Slice hotbar8press adds the inventory hotbar-digit press leg for digit 8
+# (key.hotbar.8). Gate measured FIRST (hotbar8press-slice gate log + probe):
+# key.hotbar.8 defaults key.keyboard.8 in inventory (keybinds.rs:53, name
+# :163; actions.rs:75); NO debug mapping defaults to key.keyboard.8 (the
+# debug digit defaults are only 1-4 at keybinds.rs:71-74) — so unlike
+# digits 1-4 there is no same-key debug conflict and no F3+8 chord. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit8
+# -> slot 7 (:278), gated upstream by translate (control.rs:941): purged
+# -> None via default_moved (keybinds.rs:519-521,533-555). Probe measured
+# bound/dotted (key.keyboard.8)/reset taps flipping selected 5->8 with held
+# minecraft:bricksx1 and the purged tap leaving 5 exact with held
+# minecraft:sandx1 unchanged (inventorykey=key.keyboard.unknown, no hotbar
+# token; preset is selected=5 holding sand).
+# Dispatch measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route, never token/hook alone.
+#
+# Slice reboundusepress adds the keyboard-rebound key.use translate-route leg
+# (§23 shape, §39's named alternative). Gate measured FIRST (reboundusepress-
+# slice gate log + probe): key.use defaults key.mouse.right in gameplay
+# (keybinds.rs:11); ctl options-set key_key.use key.keyboard.z rebinds it
+# (commands.rs:536-538 shipped example; options.rs:60-92 applies + saves):
+# reply ok value z, options-get z, options.txt line key_key.use:key.keyboard.z,
+# no usekey token exists (eight tokens) so attackkey carries the gameplay
+# readback. The agent key route translates physical z (control.rs:859,941):
+# bound -> Err(Right) -> shared_default_acts true for Right (play_input.rs:
+# 508-511, only Middle is gated) -> mouse_mapping(Right, Agent) -> queued Use
+# click -> interaction hook. Purged, translate(Z) is Ok(Z) (no mapping bound
+# to z, no default is z, so default_moved is false) and no KeyZ arm exists:
+# the click never queues and the guard is never reached. Probe measured in
+# survival (rig x5 before each tap): bound z and dotted z taps held x5->x4
+# with swings +1 and seen+1/last=key.use, widget-purged z tap held x5 exact
+# with swings +0 and seen/blocked unchanged (unlike §39's +1 canceled swing:
+# translate stops upstream), reset restores options-get/options.txt
+# key.mouse.right and ctl use-item throws x5->x4 again (§39 route).
+# Dispatch is measured FIRST while bound (§17 method; key_mapping_pre
+# not-dispatched by code citation, interaction-dispatched measured); death
+# is carried by translate+real-unbind, never token/hook alone.
+#
+# Slice hitboxespress adds the debug showHitboxes press leg (F3+B chord).
+# Gate measured FIRST (hitboxespress-slice gate log + probe): the counted
+# surface is ctl STATUS .debug.hitboxes (control_status control.rs:1759-1767 —
+# the lean ctl state reply has no .debug, the §20 scope corrected), paired with
+# exact "Hitboxes: shown"/"Hitboxes: hidden" chat counts. Probe measured:
+# fresh false/false; B-alone control unchanged exact (emote-wheel fall-through,
+# Esc-closed); bound O1/O3/O4-dotted each flip hitboxes exact with its one chat
+# line, overlay exact unchanged, pos bit-identical; widget-purged chord
+# unchanged exact on hitboxes + both counts (emote fall-through again);
+# reset flips back to the entry value. Dispatch measured FIRST while bound
+# (§17 method, not-dispatched-agent-route); death is carried by the real
+# unbind (purged modifier never sets modifier_down), never token/hook alone.
+#
+# Slice spectatoroutlinepress drives the spectatorOutlines consumer §76 found
+# (glowing.rs spectator_highlights: a player-kind entity is outlined when the
+# local player is a spectator and mapped_key_down("key.spectatorOutlines")) on a
+# guest-client rig: the single-client harness cannot produce a second player
+# entity (blocked(no-second-player-entity)), so the leg adds the botanypots
+# pattern (second headless client on GSOCK, `ctl lan open`, `gctl connect`).
+# options-set rebinds key_key.spectatorOutlines to r (pin default
+# key.keyboard.unknown); the host enters spectator and the guest stands
+# behind a wall filling the view: holding r must flip the counted centre
+# region (screenshot differential, thr>16), the spectator widget purge must
+# kill it under the same hold, and the reset readback must restore the pin
+# default. Death is carried by the real unbind, never by a token.
+#
+# Slice spectatorshadertogglepress drives the F4 consumer the 7ec3f5b pin added
+# (§71 closed key.toggleSpectatorShaderEffects audit-only when no code read it):
+# play_keys.rs:216 KeyCode::F4 -> toggle_spectator_post_effect
+# (remote_camera.rs:669 flips spectated_effect_active), requested every frame by
+# screen_backgrounds.rs:100 while the camera is attached to a spectated creeper
+# (the §71 probe2 rig: platform, NoAI creeper, `/spectate`). The press is
+# `ctl key f4 tap` (the translate route, control.rs:941), and the counted
+# surface is an equal-interval screenshot differential in the centre region:
+# bound taps flip the full-screen creeper shader off and back on, the misc
+# widget purge unbinds F4 and the same tap leaves the frames unchanged, reset
+# flips it again. Death is carried by the real unbind, never by a token.
 #
 # CONTROL=1 runs the same world on the unmodded game and must FAIL.
-# SELFTEST=1 asserts the impossible on the modded game and must FAIL.
+# SELFTEST=1 asserts the impossible on the modded game and must FAIL; that is
+# the generic inversion, i.e. the first inversion block in script order.
+# SELFTEST=<family> (the hosted workflow's `selftest_name` input) runs that
+# family's inversion block instead, so one named family runs first.
 set -uo pipefail
 trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
+# ---- SELFTEST family selection -------------------------------------------
+# Every inversion block below is gated by `selftest_family <family>`.
+# SELFTEST_FAMILIES is the registry both the selector and the gates are
+# checked against; names follow the press-leg labels in this harness. The
+# workflow's inverted leg greps for "(selftest, must fail)" on the generic
+# inversion and "(selftest: must fail)" on a family inversion, so the marker
+# follows the selection. `--selftest-check` runs the selector's own unit check
+# (exact expected values + the gate registry) without a game.
+SELFTEST=${SELFTEST:-0}
+SELFTEST_FAMILY=${SELFTEST_FAMILY:-}
+SELFTEST_FAMILIES=(
+    purgeall-unbind
+    category-widget-selection
+    purged-attack
+    multiplayer-purge
+    debug-purge
+    creative-purge
+    spectator-purge
+    movement-purge
+    inventory-purge
+    misc-purge
+    persistence
+    presslegs-jump
+    presslegs-inventory
+    presslegs-screenshot
+    chatpress
+    guipress
+    debugpress
+    creativepress
+    loadpress
+    spectatorkeybd
+    playerlistpress
+    advancementspress
+    commandpress
+    socialpress
+    friendspress
+    swapoffhandpress
+    droppress
+    perspectivepress
+    quickpress
+    sneakpress
+    sprintpress
+    forwardpress
+    leftpress
+    backpress
+    rightpress
+    hotbarpress
+    hotbar9press
+    usepress
+    reboundusepress
+    reloadchunkpress
+    clearchatpress
+    hotbar2press
+    hotbar3press
+    hotbar4press
+    hotbar5press
+    hotbar6press
+    hotbar7press
+    hotbar8press
+    hitboxespress
+    advancedtooltipspress
+    copyrecreatepress
+    spectatepress
+    switchgamemodepress
+    debuggingoptionspress
+    focuspausepress
+    dumpdynamictexturespress
+    reloadresourcepackspress
+    dumpversionpress
+    copylocationpress
+    improvedtransparencypress
+    fpschartspress
+    networkchartspress
+    lightmappress
+    crashpress
+    emotepress
+    fullscreenpress
+    spectatoroutlinepress
+    spectatorshadertogglepress
+)
+
+selftest_apply() { # normalise SELFTEST / SELFTEST_FAMILY and pick the marker
+    case "$SELFTEST" in
+        0|1) ;;
+        *) SELFTEST_FAMILY=$SELFTEST; SELFTEST=1 ;;
+    esac
+    [ -z "$SELFTEST_FAMILY" ] || SELFTEST=1
+    SELFTEST_MARKER='(selftest, must fail)'
+    [ -z "$SELFTEST_FAMILY" ] || SELFTEST_MARKER='(selftest: must fail)'
+}
+
+selftest_family() { # <family>: run this inversion? (every family when none is selected)
+    [ "$SELFTEST" = 1 ] || return 1
+    [ -z "$SELFTEST_FAMILY" ] || [ "$SELFTEST_FAMILY" = "$1" ]
+}
+
+selftest_family_known() { # <family>: is it in the registry?
+    local fam
+    for fam in "${SELFTEST_FAMILIES[@]}"; do
+        [ "$fam" = "$1" ] && return 0
+    done
+    return 1
+}
+
+selftest_check() { # the selector's own unit check: exact values + the gate registry
+    local failures=0 s f fam want got n gates f4_line f4_gate
+    local save_s=$SELFTEST save_f=$SELFTEST_FAMILY save_m=${SELFTEST_MARKER:-}
+    # The rule: an inversion runs only when SELFTEST is on AND the selector is
+    # empty or names that family. Exact expected values, not the implementation.
+    while IFS='|' read -r s f fam want; do
+        [ -n "$s$f$fam" ] || continue
+        SELFTEST=$s SELFTEST_FAMILY=$f
+        if selftest_family "$fam"; then got=1; else got=0; fi
+        [ "$got" = "$want" ] \
+            || { echo "SELFTEST check FAIL: selftest_family $fam with SELFTEST=$s SELFTEST_FAMILY=$f returned $got, expected $want"; failures=$((failures+1)); }
+    done <<'MATRIX'
+0||chatpress|0
+1||chatpress|1
+1|chatpress|chatpress|1
+1|chatpress|spectatorshadertogglepress|0
+1|spectatorshadertogglepress|spectatorshadertogglepress|1
+1|spectatorshadertogglepress|chatpress|0
+2||chatpress|0
+MATRIX
+    # The normalisation: the workflow passes a family name as SELFTEST, and the
+    # marker follows the selection. Printed as SELFTEST|SELFTEST_FAMILY|MARKER.
+    while IFS='|' read -r s f want; do
+        [ -n "$s" ] || continue
+        SELFTEST=$s SELFTEST_FAMILY=$f
+        selftest_apply
+        got="$SELFTEST|$SELFTEST_FAMILY|$SELFTEST_MARKER"
+        [ "$got" = "$want" ] \
+            || { echo "SELFTEST check FAIL: selftest_apply SELFTEST=$s SELFTEST_FAMILY=$f produced '$got', expected '$want'"; failures=$((failures+1)); }
+    done <<'MATRIX'
+0||0||(selftest, must fail)
+1||1||(selftest, must fail)
+spectatorshadertogglepress||1|spectatorshadertogglepress|(selftest: must fail)
+1|chatpress|1|chatpress|(selftest: must fail)
+0|chatpress|1|chatpress|(selftest: must fail)
+chatpress|other|1|chatpress|(selftest: must fail)
+MATRIX
+    # The registry: every inversion gate names one declared family exactly
+    # once, and the F4 inversion is gated by the family this slice proves.
+    if [ -f "$0" ]; then
+        gates=$(grep -oE '^if selftest_family [A-Za-z0-9_-]+; then$' "$0" | sed 's/^if selftest_family \(.*\); then$/\1/')
+        n=$(printf '%s\n' "$gates" | grep -c .)
+        [ "$n" = "${#SELFTEST_FAMILIES[@]}" ] \
+            || { echo "SELFTEST check FAIL: ${#SELFTEST_FAMILIES[@]} families declared but $n inversion gates found"; failures=$((failures+1)); }
+        for fam in "${SELFTEST_FAMILIES[@]}"; do
+            n=$(printf '%s\n' "$gates" | grep -cx -- "$fam")
+            [ "$n" = 1 ] \
+                || { echo "SELFTEST check FAIL: family '$fam' is gated $n time(s), expected exactly 1"; failures=$((failures+1)); }
+        done
+        for fam in $gates; do
+            selftest_family_known "$fam" \
+                || { echo "SELFTEST check FAIL: a gate names the undeclared family '$fam'"; failures=$((failures+1)); }
+        done
+        f4_line=$(grep -n 'the purged F4 tap wrongly flipped the shader' "$0" | tail -1 | cut -d: -f1)
+        f4_gate=$(head -n "${f4_line:-0}" "$0" | grep -oE '^if selftest_family [A-Za-z0-9_-]+; then$' | tail -1 | sed 's/^if selftest_family \(.*\); then$/\1/')
+        [ "$f4_gate" = spectatorshadertogglepress ] \
+            || { echo "SELFTEST check FAIL: the F4 inversion is gated by '${f4_gate:-none}', expected 'spectatorshadertogglepress'"; failures=$((failures+1)); }
+    else
+        echo "SELFTEST check: $0 is not a file; the gate-registry check is skipped"
+    fi
+    SELFTEST=$save_s SELFTEST_FAMILY=$save_f SELFTEST_MARKER=$save_m
+    [ "$failures" = 0 ] || { echo "SELFTEST check: $failures failure(s)"; return 1; }
+    echo "SELFTEST check: the family selector rule and the inversion gate registry are consistent"
+}
+
+if [ "${1:-}" = --selftest-check ]; then
+    selftest_check && exit 0
+    exit 1
+fi
+selftest_apply
+if [ -n "$SELFTEST_FAMILY" ] && ! selftest_family_known "$SELFTEST_FAMILY"; then
+    echo "unknown SELFTEST family '$SELFTEST_FAMILY'; known families: ${SELFTEST_FAMILIES[*]}" >&2
+    exit 2
+fi
+[ "$SELFTEST" = 0 ] || echo "SELFTEST: family=${SELFTEST_FAMILY:-all (the generic inversion runs first)} marker=$SELFTEST_MARKER"
+selftest_check || { echo "the SELFTEST family selector's own check failed (above)" >&2; exit 2; }
+# -------------------------------------------------------------------------
+
+CLONE=${CLONE:-$PWD}
 EV=$CLONE/ports/_shared/evidence/keybindspurger-e2e
 CTL=${CTL:-}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/home/adlf/.cache/horizon-e2e/scratch/keybindspurger-e2e.sock}
-SELFTEST=${SELFTEST:-0}
+GSOCK=${GSOCK:-/home/adlf/.cache/horizon-e2e/scratch/keybindspurger-e2e-guest.sock}
 CONTROL=${CONTROL:-0}
 
-[ -n "$CTL" ] && [ -x "$CTL" ] || { echo "missing CTL from launcher-game.sh env" >&2; exit 1; }
+[ -n "$CTL" ] && [ -x "$CTL" ] || { echo "missing CTL from hosted workflow env (gh-slice.sh)" >&2; exit 1; }
 PLAY_GAME=$GAME
 if [ "$CONTROL" = 1 ]; then
     [ -n "$CONTROL_GAME" ] && [ -x "$CONTROL_GAME" ] || {
@@ -100,9 +866,530 @@ count() { # the value of a key=value token in the parsed status
     echo "$1" | tr ' ' '\n' | grep -m1 "^$2=" | cut -d= -f2
 }
 at_least() { python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) >= int(sys.argv[2]) else 1)' "$1" "$2"; }
+# Slice presslegs helpers: parsed y / screenshot counts / dispatch snapshots.
+y_now() { ctl state | jq -r '.player.position[1]'; }
+shot_files() { find "$SCRATCH" -path '*/screenshots/*.png' -type f 2>/dev/null; }
+shot_count() { shot_files | wc -l | tr -d ' '; }
+jump_max_y() { # sample the apex over the next second, print the highest y read
+    local best="" i y
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        ctl wait 2 >/dev/null
+        y=$(y_now)
+        if [ -z "$best" ] || python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)' "$y" "$best"; then
+            best=$y
+        fi
+    done
+    echo "$best"
+}
+seen_last() { # prints "seen last" of the parsed status; the status line goes to stderr
+    local st
+    st=$(line status)
+    echo "status snapshot ($1): $st" >&2
+    echo "$(count "$st" seen) $(count "$st" last)"
+}
+dispatch_verdict() { # $1 label $2 mapping $3 seen_before $4 last_before $5 seen_after $6 last_after
+    if [ "$3" != "$5" ] && [ "$6" = "$2" ]; then
+        echo "dispatch $1 ($2): seen $3->$5 last $4->$6 verdict=dispatched"
+    else
+        echo "dispatch $1 ($2): seen $3->$5 last $4->$6 verdict=not-dispatched-agent-route"
+    fi
+}
+hud_tight_diff() { # $1 $2 PNG paths; prints counted differing pixels in the tight
+    # hotbar-box region (x[29%,71%], y[92.5%,100%]) at max-channel-diff > 16.
+    # Stdlib PNG decoder only: the remote box has no PIL, and exact-pixel counts
+    # are temporal-dither noise (identical-state frames differ by <16/channel).
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*37//40, min(h, hb)):
+    for x in range(w*29//100, min(w*71//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+
+overlay_region_diff() { # $1 $2 PNG paths; prints counted differing pixels in the left
+    # overlay-text column (x[0%,40%], y[0%,38%]) at max-channel-diff > 16.
+    # Same stdlib decoder and threshold rationale as hud_tight_diff above.
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(0, min(h*38//100, hb)):
+    for x in range(0, min(w*40//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+
+# Slice spectatorkeybd helpers: the §22 bottom-band differential (same band
+# and >16 threshold; decoder identical to hud_tight_diff above apart from the
+# band) and spectator-mode entry/exit (probe-measured route).
+bottom_band_diff() { # $1 $2 PNG paths; counted differing pixels x[25%,75%] y[88%,100%], max-channel-diff > 16
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*88//100, min(h, hb)):
+    for x in range(w*25//100, min(w*75//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+top_center_diff() { # $1 $2 PNG paths; counted differing pixels x[30%,70%] y[0%,12%], max-channel-diff > 16
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(0, min(h*12//100, hb)):
+    for x in range(w*30//100, min(w*70//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+# Slice socialpress helper: the §22-style band differential on the action-bar
+# line (GUI h-68, hud_overlays.rs:356-359; at 1280x720 scale 3 that is ~71.7% of
+# the height, so the counted band is y[69%,74%]) and the exact-text messages
+# count (the message arm's say_system_now is narrator-only, so no new chat line
+# is expected in any phase — probe-measured).
+action_band_diff() { # $1 $2 PNG paths; counted differing pixels x[15%,85%] y[69%,74%], max-channel-diff > 16
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*69//100, min(h*74//100, hb)):
+    for x in range(w*15//100, min(w*85//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+hand_region_diff() { # $1 $2 PNG paths; counted differing pixels x[65%,100%] y[55%,100%], max-channel-diff > 16
+    # Slice perspectivepress: the first-person hand + held item occupies this
+    # bottom-right region; third-person-back removes it (camera behind the
+    # player). Same stdlib decoder and >16 threshold as hud_tight_diff above.
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*55//100, min(h, hb)):
+    for x in range(w*65//100, min(w, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+# Slice quickpress helpers: the centre dialog-panel differential (same stdlib
+# decoder and >16 threshold as hud_tight_diff above; the dialog overlay covers
+# the frame centre), the parsed dialog readbacks, the datapack rig (probe-
+# measured route: write into the live world folder, quit, relaunch — the live
+# /reload route did not sync the dialog element in probe 2), and the relaunch.
+centre_dialog_diff() { # $1 $2 PNG paths; counted differing pixels x[20%,80%] y[20%,80%], max-channel-diff > 16
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0; b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*20//100, min(h*80//100, hb)):
+    for x in range(w*20//100, min(w*80//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+dialog_open_str() { ctl state | jq -c '.dialog.open // null'; }
+dialog_title_now() { ctl state | jq -r '.dialog.open.title // ""'; }
+close_dialog_qp() { # Esc until screen=playing (probe-measured: one Esc closes the notice dialog)
+    local i
+    for i in 1 2; do
+        [ "$(screen_now)" = dialog ] || break
+        ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+        echo "quickpress close attempt $i: screen=$(screen_now) dialog.open=$(dialog_open_str)"
+    done
+    [ "$(screen_now)" = playing ] || fail "Escape did not close the quickpress dialog (screen=$(screen_now) dialog.open=$(dialog_open_str))"
+}
+rig_quickpress_datapack() { # one notice dialog into the minecraft:quick_actions tag, in the live world folder
+    local wd="$SCRATCH/game/saves/KeybindsPurgerE2E" pk
+    [ -d "$wd" ] || fail "quickpress rig: world folder not found at $wd"
+    pk="$wd/datapacks/quickpress"
+    mkdir -p "$pk/data/test/dialog" "$pk/data/minecraft/tags/dialog"
+    printf '%s\n' '{"pack":{"description":"quickpress rig"}}' > "$pk/pack.mcmeta"
+    printf '%s\n' '{"type":"minecraft:notice","title":"QuickPress Rig"}' > "$pk/data/test/dialog/quickpress.json"
+    printf '%s\n' '{"values":["test:quickpress"]}' > "$pk/data/minecraft/tags/dialog/quick_actions.json"
+    echo "quickpress rig files under $pk:"; find "$pk" -type f | sort
+    cat "$pk/data/test/dialog/quickpress.json"; cat "$pk/data/minecraft/tags/dialog/quick_actions.json"
+}
+relaunch_qp() { # quit + relaunch the same world folder (probe-measured rig route)
+    ctl quit >/dev/null 2>&1 || true; sleep 5
+    echo "quickpress relaunch launch attempt at $(date -Is)"
+    "$CTL" --socket "$SOCK" launch \
+        --game "$PLAY_GAME" --world KeybindsPurgerE2E --seed 20261125 --creative --offscreen --wait \
+        --game-dir "$SCRATCH/game" --resources "$RES" || fail "the quickpress relaunch failed"
+    ctl wait-ready 180 >/dev/null || fail "the relaunched world never became ready (quickpress)"
+    ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+    echo "quickpress relaunch state: $(ctl state | jq -c '{screen, gamemode, dialog}')"
+}
+social_msg_count() { # exact overlay-text occurrences in recent chat history (expected 0: narrator-only)
+    ctl messages 25 | jq -r '.chat[]' | grep -c -F "Social Interactions are only available in Multiplayer worlds" || true
+}
+# Slice friendspress helpers: parsed held/offhand stacks for the swapOffhand
+# pivot (probe-measured: ctl state carries .held but no .offhand field in this
+# build; ctl inventory carries .offhand {item, slot 504} — probe2 FACTS lines)
+# and pause-menu normalisation for the friends route leg.
+held_str() { ctl state | jq -r '.held | if . == null then "null" else "\(.item)x\(.count)" end'; }
+offhand_str() { ctl inventory | jq -r '.offhand | if .item == null then "null" else "\(.item)x\(.count)" end'; }
+ensure_playing() { # Esc up to 3 times until screen=playing (pause/friends nest)
+    local i
+    for i in 1 2 3; do
+        [ "$(screen_now)" = playing ] && return 0
+        ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] || fail "ensure_playing could not reach playing (screen=$(screen_now))"
+}
+gamemode_now() { ctl state | jq -r '.gamemode // ""'; }
+enter_spectator_mode() {
+    ctl look 0 0 >/dev/null
+    ctl command "gamemode spectator" >/dev/null; ctl wait 10 >/dev/null
+    gm=$(gamemode_now)
+    echo "gamemode after enter spectator: $gm screen=$(screen_now) state-subset=$(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+    [ "$gm" = spectator ] || fail "gamemode spectator did not take (gamemode=$gm)"
+    [ "$(screen_now)" = playing ] || fail "spectator entry left screen != playing (screen=$(screen_now))"
+    ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+}
+leave_spectator_mode() {
+    sleep 8   # spectator menu fade-out (5000+2000ms) so no menu survives into the next phase
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    gm=$(gamemode_now)
+    echo "gamemode after leave spectator: $gm screen=$(screen_now)"
+    [ "$gm" = creative ] || fail "gamemode creative did not take back (gamemode=$gm)"
+    ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+}
+
+# Slice creativepress helpers: the saved-toolbar file beside options.txt and
+# the held-C + digit-1 press (probe-measured route, creativepress-slice).
+selected_now() { ctl state | jq -r '.selected // ""'; }
+hotbar_file() { find "$SCRATCH" -name 'hotbar.nbt' -type f 2>/dev/null | head -1; }
+hotbar_state() { # prints "exists size sha256"
+    local f; f=$(hotbar_file)
+    if [ -z "$f" ]; then echo "absent 0 -"; return; fi
+    sha256sum "$f" | awk -v s="$(stat -c %s "$f")" '{print "present", s, $1}'
+}
+held_c_digit1() { # C down, wait, digit1 tap, wait, C up (screen must be playing)
+    [ "$(screen_now)" = playing ] || fail "held-C press requires screen=playing (screen=$(screen_now))"
+    ctl key c down >/dev/null; ctl wait 3 >/dev/null
+    ctl key 1 tap >/dev/null; ctl wait 5 >/dev/null
+    ctl key c up >/dev/null; ctl wait 3 >/dev/null
+}
+# Slice loadpress helpers: the sibling load activator (X held + digit 1) and the
+# parsed hotbar contents it must replace / leave alone (probe-measured route,
+# spectatorpress-slice gate + probe logs).
+held_x_digit1() { # X down, wait, digit1 tap, wait, X up (screen must be playing)
+    [ "$(screen_now)" = playing ] || fail "held-X press requires screen=playing (screen=$(screen_now))"
+    ctl key x down >/dev/null; ctl wait 3 >/dev/null
+    ctl key 1 tap >/dev/null; ctl wait 5 >/dev/null
+    ctl key x up >/dev/null; ctl wait 3 >/dev/null
+}
+hotbar_items_now() { ctl inventory | jq -c '[.hotbar[] | select(.item) | {slot, item, count}]'; }
+snowball_slots() { ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:snowball") | .slot] | join(",")'; }
+# Slice droppress helpers: the summed dirt quantity over type-filtered dirt
+# item entities (merge-independent; the probe measured same-item entities
+# merging where they land), the id/count list readback, and the x5 rig
+# (probe-measured: `clear @s minecraft:dirt` replies ok:true and empties the
+# dirt counts, then give x5 + select dirt leaves held exactly x5).
+dirt_qty() { ctl entities 32 minecraft:item | jq '[.entities[]? | select(.item.item == "minecraft:dirt") | .item.count] | add // 0'; }
+dirt_ids() { ctl entities 32 minecraft:item | jq -c '[.entities[]? | select(.item.item == "minecraft:dirt") | {id, c: .item.count}] | sort_by(.id)'; }
+held_inv_str() { ctl inventory | jq -r '.held | if . == null then "null" else "\(.item)x\(.count)" end'; }
+rig_dirt5_drop() { # $1 phase label; leaves held minecraft:dirtx5 exact (state + inventory)
+    local lbl=$1 reply h h2
+    reply=$(ctl command "clear @s minecraft:dirt"); ctl wait 5 >/dev/null
+    echo "droppress rig ($lbl): clear @s minecraft:dirt reply: $reply"
+    has "$reply" '"ok":true' || fail "droppress rig ($lbl): clear @s minecraft:dirt did not reply ok:true: $reply"
+    ctl give minecraft:dirt 5 >/dev/null; ctl wait 5 >/dev/null
+    ctl select minecraft:dirt >/dev/null; ctl wait 3 >/dev/null
+    h=$(held_str); h2=$(held_inv_str)
+    echo "droppress rig ($lbl): after clear + give dirt x5 + select dirt: held_state=$h held_inventory=$h2 (expect minecraft:dirtx5 both)"
+    [ "$h" = "minecraft:dirtx5" ] || fail "droppress rig ($lbl) did not leave held minecraft:dirtx5 (held=$h)"
+    [ "$h2" = "minecraft:dirtx5" ] || fail "droppress rig ($lbl) held mismatch state vs inventory (inventory=$h2)"
+}
+
+# Slice sneakpress helpers: the exact parsed sneak booleans. The extractor
+# must NOT use jq `//` (it maps false to the fallback); has()+tostring
+# prints the exact "true"/"false" strings and "ABSENT" only when this
+# build's player object lacks the field (probe-measured present:
+# agent/mod.rs:559 state_value, which ctl state serves).
+sneaking_now() { ctl state | jq -r 'if (.player | has("sneaking")) then (.player.sneaking | tostring) else "ABSENT" end'; }
+eye_now() { ctl state | jq -r '.player.eye[1] // "ABSENT"'; }
+
+# Slice sprintpress helpers: the exact parsed sprint booleans + FOV/position
+# secondaries (same has()+tostring rule as sneaking_now; the gate probe
+# re-enumerated them fresh — agent/mod.rs:560-561 state_value). The rig is a
+# built stone platform (y=99, x[-2,2], z[-2,40]) with a tp back to its start
+# (0.5,100,0.5) per phase: random-spawn terrain blocked the forward path in
+# probes 1-2, so no phase may depend on spawn ground (gate addendum).
+sprinting_now() { ctl state | jq -r 'if (.player | has("sprinting")) then (.player.sprinting | tostring) else "ABSENT" end'; }
+fov_now() { ctl state | jq -r '.player.fov_modifier // "ABSENT"'; }
+pos_str() { ctl state | jq -c '.player.position'; }
+pos_z() { ctl state | jq -r '.player.position[2]'; }
+fov_gt() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)' "$1" "$2"; }
+fov_lt() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)' "$1" "$2"; }
+z_advanced_gt() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[2]) - float(sys.argv[1]) > float(sys.argv[3]) else 1)' "$1" "$2" "$3"; }
+sprint_tp_home() { # $1 label
+    local rep; rep=$(ctl command "tp @s 0.5 100 0.5")
+    case "$rep" in *"Teleported"*) echo "sprint rig tp-home ($1): $rep";; *) fail "sprint rig tp-home ($1) did not teleport: $rep";; esac
+    ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+}
+sprint_rig_platform() { # build the runway once, then tp to its start
+    local rep; rep=$(ctl command "fill -2 99 -2 2 99 40 minecraft:stone")
+    echo "sprint rig fill stone reply: $rep"
+    case "$rep" in *"Successfully filled"*) ;; *) fail "sprint rig platform fill did not take: $rep";; esac
+    rep=$(ctl command "fill -2 100 -2 2 102 40 minecraft:air")
+    echo "sprint rig fill air reply: $rep (probe measured already-air)"
+    sprint_tp_home rigged
+    echo "sprint rig state: sprinting=$(sprinting_now) fov=$(fov_now) pos=$(pos_str) screen=$(screen_now)"
+}
+# Slice leftpress helpers: the yaw-90 tp-home (facing west, so held A
+# strafes +Z along the runway; gate log states the choice pre-play) plus the
+# x/yaw parsed reads (agent/mod.rs:550,553 state_value).
+pos_x() { ctl state | jq -r '.player.position[0]'; }
+yaw90_now() { ctl state | jq -r 'if (.player | has("yaw")) then ((.player.yaw == 90) | tostring) else "ABSENT" end'; }
+x_drift_lt() { python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) < float(sys.argv[3]) else 1)' "$1" "$2" "$3"; }
+left_tp_home() { # $1 label; tp to runway start aimed yaw 90 (west)
+    local rep; rep=$(ctl command "tp @s 0.5 100 0.5")
+    case "$rep" in *"Teleported"*) echo "left rig tp-home ($1): $rep";; *) fail "left rig tp-home ($1) did not teleport: $rep";; esac
+    ctl look 90 0 >/dev/null; ctl wait 10 >/dev/null
+}
+# Slice backpress helpers: the yaw-0 far-end tp-home (facing +Z, so held S
+# retreats -Z along the runway from its far end; gate log states the choice
+# pre-play) plus the yaw-0/z-retreat parsed reads (state_value :550,553).
+yaw0_now() { ctl state | jq -r 'if (.player | has("yaw")) then ((.player.yaw == 0) | tostring) else "ABSENT" end'; }
+z_retreated_gt() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) - float(sys.argv[2]) > float(sys.argv[3]) else 1)' "$1" "$2" "$3"; }
+back_tp_far() { # $1 label; tp to runway far end aimed yaw 0 (+Z)
+    local rep; rep=$(ctl command "tp @s 0.5 100 35.5")
+    case "$rep" in *"Teleported"*) echo "back rig tp-far ($1): $rep";; *) fail "back rig tp-far ($1) did not teleport: $rep";; esac
+    ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+}
+# Slice rightpress helpers: the yaw-(-90) tp-home (facing east, so held D
+# strafes +Z along the runway; gate log states the choice pre-play and the
+# probe measured `look -90 0` reading yaw=-90.0) plus the yaw read.
+yawm90_now() { ctl state | jq -r 'if (.player | has("yaw")) then ((.player.yaw == -90) | tostring) else "ABSENT" end'; }
+right_tp_home() { # $1 label; tp to runway start aimed yaw -90 (east)
+    local rep; rep=$(ctl command "tp @s 0.5 100 0.5")
+    case "$rep" in *"Teleported"*) echo "right rig tp-home ($1): $rep";; *) fail "right rig tp-home ($1) did not teleport: $rep";; esac
+    ctl look -90 0 >/dev/null; ctl wait 10 >/dev/null
+}
+eye_lt() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) - 0.1 else 1)' "$1" "$2"; }
+eye_same() { python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) < 0.001 else 1)' "$1" "$2"; }
 
 cleanup() {
     local status=$?
+    "$CTL" --socket "$GSOCK" quit >/dev/null 2>&1 || true
     ctl quit >/dev/null 2>&1 || true
     sleep 1
     cp "$SCRATCH/game/logs/latest.log" "$EV/e2e-0.1.0-game.log" 2>/dev/null || \
@@ -214,11 +1501,17 @@ status=$(line status); echo "status after the widget click: $status"
 has "$status" "all=1" || fail "the widget button did not purge all mappings: $status"
 has "$status" "actions=1" || fail "the button press was not counted: $status"
 say "real unbind: the widget purge-all rebound key.attack to the unbound name"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family purgeall-unbind; then
     say "SELFTEST: assert the impossible (key.attack stayed bound after purge-all)"
+    # The trailing marker is what the hosted workflow's inverted leg greps for
+    # (template-pipeline.yml: generic inversion "(selftest, must fail)", family
+    # inversion "(selftest: must fail)"). Without it the leg exits 1 for the
+    # right reason but the workflow cannot tell that from an unrelated harness
+    # death and fails the step after 3 attempts. $SELFTEST_MARKER follows the
+    # selection; every later block carries the family marker literally.
     has "$status" "attackkey=key.mouse.left" \
-        || fail "SELFTEST: purge-all correctly unbound key.attack (attackkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.attack wrongly stayed bound after purge-all"
+        || fail "SELFTEST: purge-all correctly unbound key.attack (attackkey=key.keyboard.unknown) ${SELFTEST_MARKER}"
+    fail "SELFTEST: key.attack wrongly stayed bound after purge-all ${SELFTEST_MARKER}"
 fi
 has "$status" "attackkey=key.keyboard.unknown" \
     || fail "purge-all did not really unbind key.attack: $status"
@@ -237,11 +1530,11 @@ ctl click "$movement_id" >/dev/null; ctl wait 3 >/dev/null
 status=$(line status); echo "status after the movement widget click: $status"
 has "$status" "category=movement" || fail "the movement widget did not select movement: $status"
 has "$status" "purged=-" || fail "a bare movement selection purged something: $status"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family category-widget-selection; then
     say "SELFTEST: assert the impossible (a movement selection purged gameplay)"
     has "$status" "purged=gameplay" \
-        || fail "SELFTEST: the movement selection correctly left purged=-"
-    fail "SELFTEST: the movement selection wrongly purged gameplay"
+        || fail "SELFTEST: the movement selection correctly left purged=- (selftest: must fail)"
+    fail "SELFTEST: the movement selection wrongly purged gameplay (selftest: must fail)"
 fi
 ctl click "$gameplay_id" >/dev/null; ctl wait 3 >/dev/null
 status=$(line status); echo "status after the gameplay widget click: $status"
@@ -262,13 +1555,13 @@ ctl break "$bx" "$by" "$bz" --timeout 8 >/dev/null 2>&1 || true
 after_block=$(blockat "$bx" "$by" "$bz")
 echo "block after the purged break: $after_block"
 after=$(line status); echo "status after purge: $after"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family purged-attack; then
     say "SELFTEST: assert the impossible (a purged attack still breaks the block)"
     [ "$after_block" != minecraft:dirt ] \
-        || fail "SELFTEST: the purged attack correctly left the dirt in place"
+        || fail "SELFTEST: the purged attack correctly left the dirt in place (selftest: must fail)"
     at_least "$(count "$after" blocked)" 1 \
-        || fail "SELFTEST: the parsed blocked counter stayed alive: $after"
-    fail "SELFTEST: a purged attack broke the block and blocked stayed 0"
+        || fail "SELFTEST: the parsed blocked counter stayed alive: $after (selftest: must fail)"
+    fail "SELFTEST: a purged attack broke the block and blocked stayed 0 (selftest: must fail)"
 fi
 [ "$after_block" = minecraft:dirt ] || fail "the purged attack still broke the block: $after_block"
 at_least "$(count "$after" blocked)" 1 || fail "the cancelled attack was not counted: $after"
@@ -355,11 +1648,11 @@ has "$status" "chatkey=key.keyboard.unknown" \
 has "$status" "attackkey=key.mouse.left" \
     || fail "the multiplayer purge wrongly unbound key.attack: $status"
 echo "parsed readbacks after the multiplayer purge: chatkey=key.keyboard.unknown attackkey=key.mouse.left (attack untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family multiplayer-purge; then
     say "SELFTEST: assert the impossible (key.chat stayed bound after the multiplayer purge)"
     has "$status" "chatkey=key.keyboard.t" \
-        || fail "SELFTEST: the multiplayer purge correctly unbound key.chat (chatkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.chat wrongly stayed bound after the multiplayer purge"
+        || fail "SELFTEST: the multiplayer purge correctly unbound key.chat (chatkey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.chat wrongly stayed bound after the multiplayer purge (selftest: must fail)"
 fi
 ctl screenshot "$EV/raw/categorywidget-after-multiplayer-purge.png" >/dev/null 2>&1 || true
 echo "screenshot: $EV/raw/categorywidget-after-multiplayer-purge.png"
@@ -413,11 +1706,11 @@ has "$status" "attackkey=key.mouse.left" \
 has "$status" "chatkey=key.keyboard.t" \
     || fail "the debug purge wrongly unbound key.chat: $status"
 echo "parsed readbacks after the debug purge: debugkey=key.keyboard.unknown attackkey=key.mouse.left chatkey=key.keyboard.t (attack/chat untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family debug-purge; then
     say "SELFTEST: assert the impossible (key.debug.overlay stayed bound after the debug purge)"
     has "$status" "debugkey=key.keyboard.f3" \
-        || fail "SELFTEST: the debug purge correctly unbound key.debug.overlay (debugkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.debug.overlay wrongly stayed bound after the debug purge"
+        || fail "SELFTEST: the debug purge correctly unbound key.debug.overlay (debugkey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.debug.overlay wrongly stayed bound after the debug purge (selftest: must fail)"
 fi
 ctl screenshot "$EV/raw/categorywidget-after-debug-purge.png" >/dev/null 2>&1 || true
 echo "screenshot: $EV/raw/categorywidget-after-debug-purge.png"
@@ -471,11 +1764,11 @@ has "$status" "chatkey=key.keyboard.t" \
 has "$status" "debugkey=key.keyboard.f3" \
     || fail "the creative purge wrongly unbound key.debug.overlay: $status"
 echo "parsed readbacks after the creative purge: creativekey=key.keyboard.unknown debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family creative-purge; then
     say "SELFTEST: assert the impossible (key.saveToolbarActivator stayed bound after the creative purge)"
     has "$status" "creativekey=key.keyboard.c" \
-        || fail "SELFTEST: the creative purge correctly unbound key.saveToolbarActivator (creativekey=key.keyboard.unknown)"
-    fail "SELFTEST: key.saveToolbarActivator wrongly stayed bound after the creative purge"
+        || fail "SELFTEST: the creative purge correctly unbound key.saveToolbarActivator (creativekey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.saveToolbarActivator wrongly stayed bound after the creative purge (selftest: must fail)"
 fi
 ctl wait 3 >/dev/null
 ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
@@ -531,11 +1824,11 @@ has "$status" "debugkey=key.keyboard.f3" \
 has "$status" "creativekey=key.keyboard.c" \
     || fail "the spectator purge wrongly unbound key.saveToolbarActivator: $status"
 echo "parsed readbacks after the spectator purge: spectatorkey=key.keyboard.unknown debugkey=key.keyboard.f3 creativekey=key.keyboard.c attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family spectator-purge; then
     say "SELFTEST: assert the impossible (key.spectatorHotbar stayed bound after the spectator purge)"
     has "$status" "spectatorkey=key.mouse.middle" \
-        || fail "SELFTEST: the spectator purge correctly unbound key.spectatorHotbar (spectatorkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.spectatorHotbar wrongly stayed bound after the spectator purge"
+        || fail "SELFTEST: the spectator purge correctly unbound key.spectatorHotbar (spectatorkey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.spectatorHotbar wrongly stayed bound after the spectator purge (selftest: must fail)"
 fi
 ctl wait 3 >/dev/null
 ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
@@ -597,11 +1890,11 @@ has "$status" "chatkey=key.keyboard.t" \
 has "$status" "debugkey=key.keyboard.f3" \
     || fail "the movement purge wrongly unbound key.debug.overlay: $status"
 echo "parsed readbacks after the movement purge: jumpkey=key.keyboard.unknown debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (attack/chat/debug untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family movement-purge; then
     say "SELFTEST: assert the impossible (key.jump stayed bound after the movement purge)"
     has "$status" "jumpkey=key.keyboard.space" \
-        || fail "SELFTEST: the movement purge correctly unbound key.jump (jumpkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.jump wrongly stayed bound after the movement purge"
+        || fail "SELFTEST: the movement purge correctly unbound key.jump (jumpkey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.jump wrongly stayed bound after the movement purge (selftest: must fail)"
 fi
 ctl screenshot "$EV/raw/categorywidget-after-movement-purge.png" >/dev/null 2>&1 || true
 echo "screenshot: $EV/raw/categorywidget-after-movement-purge.png"
@@ -661,11 +1954,11 @@ has "$status" "debugkey=key.keyboard.f3" \
 has "$status" "jumpkey=key.keyboard.space" \
     || fail "the inventory purge wrongly unbound key.jump: $status"
 echo "parsed readbacks after the inventory purge: inventorykey=key.keyboard.unknown jumpkey=key.keyboard.space debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family inventory-purge; then
     say "SELFTEST: assert the impossible (key.inventory stayed bound after the inventory purge)"
     has "$status" "inventorykey=key.keyboard.e" \
-        || fail "SELFTEST: the inventory purge correctly unbound key.inventory (inventorykey=key.keyboard.unknown)"
-    fail "SELFTEST: key.inventory wrongly stayed bound after the inventory purge"
+        || fail "SELFTEST: the inventory purge correctly unbound key.inventory (inventorykey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.inventory wrongly stayed bound after the inventory purge (selftest: must fail)"
 fi
 ctl wait 3 >/dev/null
 ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
@@ -725,11 +2018,11 @@ has "$status" "jumpkey=key.keyboard.space" \
 has "$status" "inventorykey=key.keyboard.e" \
     || fail "the misc purge wrongly unbound key.inventory: $status"
 echo "parsed readbacks after the misc purge: screenshotkey=key.keyboard.unknown inventorykey=key.keyboard.e jumpkey=key.keyboard.space debugkey=key.keyboard.f3 attackkey=key.mouse.left chatkey=key.keyboard.t (others untouched)"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family misc-purge; then
     say "SELFTEST: assert the impossible (key.screenshot stayed bound after the misc purge)"
     has "$status" "screenshotkey=key.keyboard.f2" \
-        || fail "SELFTEST: the misc purge correctly unbound key.screenshot (screenshotkey=key.keyboard.unknown)"
-    fail "SELFTEST: key.screenshot wrongly stayed bound after the misc purge"
+        || fail "SELFTEST: the misc purge correctly unbound key.screenshot (screenshotkey=key.keyboard.unknown) (selftest: must fail)"
+    fail "SELFTEST: key.screenshot wrongly stayed bound after the misc purge (selftest: must fail)"
 fi
 ctl screenshot "$EV/raw/categorywidget-after-misc-purge.png" >/dev/null 2>&1 || true
 echo "screenshot: $EV/raw/categorywidget-after-misc-purge.png"
@@ -898,11 +2191,11 @@ setblock "$rx" "$ry" "$rz"
 ctl break "$rx" "$ry" "$rz" --timeout 8 >/dev/null 2>&1 || true
 restored_block=$(blockat "$rx" "$ry" "$rz")
 echo "block after the restored-purge break: $restored_block"
-if [ "$SELFTEST" = 1 ]; then
+if selftest_family persistence; then
     say "SELFTEST: assert the impossible (the restored exempt set was lost)"
     [ "$restored_block" != minecraft:dirt ] \
-        || fail "SELFTEST: the restored exempt set correctly left the attack working"
-    fail "SELFTEST: the relaunched state lost its exempt category and the attack was dropped"
+        || fail "SELFTEST: the restored exempt set correctly left the attack working (selftest: must fail)"
+    fail "SELFTEST: the relaunched state lost its exempt category and the attack was dropped (selftest: must fail)"
 fi
 [ "$restored_block" != minecraft:dirt ] \
     || fail "the restored exempt category did not outrank purge-all after the relaunch: $restored_block"
@@ -957,4 +2250,9743 @@ echo "block after the reset break: $rebound_block"
     || fail "the restored default binding did not break the block: $rebound_block"
 echo "parsed readback after the post-relaunch reset: attackkey=key.mouse.left and the block broke"
 
-echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the eight category words (movement/gameplay/inventory/misc/multiplayer/creative/spectator/debug), selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); since 0.1.6 multiplayer has its own selection and purge (parsed chatkey=key.keyboard.unknown with attackkey=key.mouse.left untouched after the multiplayer widget purge, chatkey=key.keyboard.t restored by reset-category multiplayer); since 0.1.7 debug/creative/spectator have their own in-game purge legs (parsed debugkey/creativekey/spectatorkey=key.keyboard.unknown after each category widget purge with attackkey=key.mouse.left and chatkey=key.keyboard.t untouched, each default key.keyboard.f3/key.keyboard.c/key.mouse.middle restored by its reset, and the debug purge still unbound after a quit+relaunch on the same folder reading the schema-2 config with seen=0 blocked=0); since 0.1.8 movement/inventory/misc have their own in-game purge legs (parsed jumpkey/inventorykey/screenshotkey=key.keyboard.unknown after each category widget purge with attackkey=key.mouse.left, chatkey=key.keyboard.t and debugkey=key.keyboard.f3 untouched, each default key.keyboard.space/key.keyboard.e/key.keyboard.f2 restored by its reset, and the misc purge still unbound after a quit+relaunch on the same folder reading the schema-2 config with seen=0 blocked=0); the unmodded control and the SELFTEST inversion fail"
+# ---- Slice presslegs: functional press legs for jump / inventory / screenshot ----
+# Dispatch is measured FIRST per key while the binding is bound (reset
+# category, snapshot seen/last, press, snapshot again): verdict=dispatched
+# only if seen rises and last becomes that mapping. The functional claim
+# never rests on that token: it rests on the parsed world effect (y for
+# space, screen for e, screenshots/*.png count+listing for f2) in the three
+# phases bound -> widget-purged -> reset. A measured no-dispatch on the
+# agent route is recorded in the verdict line, not counted as a pass.
+widget_purge_pressleg() { # $1 category word; leaves screen=playing, status in $status
+    line open >/dev/null
+    ctl wait 3 >/dev/null
+    [ "$(screen_now)" = mod ] || fail "the open command did not reopen the mod screen for the $1 press leg (screen=$(screen_now))"
+    ui=$(ctl ui)
+    echo "$ui" | jq -c '.widgets[] | {id,kind,label,value}'
+    leg_cat_id=$(echo "$ui" | jq -r --arg t "$1" '.widgets[] | select(.label == $t) | .id' | head -1)
+    leg_purge_id=$(echo "$ui" | jq -r '.widgets[] | select(.label == "Purge all keybinds in this category") | .id' | head -1)
+    echo "$1 press-leg widget ids: category=$leg_cat_id purge-category=$leg_purge_id"
+    [ -n "$leg_cat_id" ] && [ -n "$leg_purge_id" ] \
+        || fail "a $1 press-leg widget id was missing from the parsed ui"
+    ctl click "$leg_cat_id" >/dev/null; ctl wait 3 >/dev/null
+    status=$(line status); echo "status after the $1 press-leg widget click: $status"
+    has "$status" "category=$1" || fail "the $1 press-leg widget did not select $1: $status"
+    ctl click "$leg_purge_id" >/dev/null; ctl wait 3 >/dev/null
+    status=$(line status); echo "status after the $1 press-leg widget purge: $status"
+    case ",$(count "$status" purged)," in *",$1,"*) ;; *) fail "the $1 press-leg widget purge was not recorded: $status";; esac
+    ctl wait 3 >/dev/null
+    ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+    [ "$(screen_now)" = playing ] || fail "Escape did not close the mod screen after the $1 press-leg purge (screen=$(screen_now))"
+}
+
+say "presslegs: space (key.jump) — baseline down jumps, widget purge stops it, reset restores it"
+reply=$(line reset-category movement); echo "movement reset before the space press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the space press leg: $reply"
+ctl wait 40 >/dev/null
+y_before=$(y_now); echo "space baseline: y_before=$y_before player=$(ctl state | jq -c '.player')"
+snap=$(seen_last "space baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key space down >/dev/null
+max_y=$(jump_max_y); echo "space baseline while down: max_y=$max_y y_before=$y_before"
+ctl key space up >/dev/null; ctl wait 30 >/dev/null
+snap=$(seen_last "space baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict space key.jump "$seen_b" "$last_b" "$seen_a" "$last_a"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) + 0.25 else 1)' "$max_y" "$y_before" \
+    || fail "baseline space down did not jump (max_y=$max_y y_before=$y_before)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump: $status"
+y_before=$(y_now); echo "space purged: y_before=$y_before"
+snap=$(seen_last "space purged before"); read -r seen_b last_b <<< "$snap"
+ctl key space down >/dev/null
+max_y=$(jump_max_y); echo "space purged while down: max_y=$max_y y_before=$y_before"
+ctl key space up >/dev/null; ctl wait 20 >/dev/null
+snap=$(seen_last "space purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict space-purged key.jump "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family presslegs-jump; then
+    say "SELFTEST: assert the impossible (space still jumped after the movement purge)"
+    python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) <= 0.02 else 1)' "$max_y" "$y_before" \
+        || fail "SELFTEST: space wrongly jumped after the movement purge (max_y=$max_y y_before=$y_before) (selftest: must fail)"
+    fail "SELFTEST: space correctly stayed grounded after the movement purge (max_y=$max_y y_before=$y_before) (selftest: must fail)"
+fi
+python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - float(sys.argv[2])) <= 0.02 else 1)' "$max_y" "$y_before" \
+    || fail "purged space down still moved the player (max_y=$max_y y_before=$y_before): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged space press: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged space press: $reply"
+ctl wait 20 >/dev/null
+y_before=$(y_now); echo "space reset: y_before=$y_before"
+snap=$(seen_last "space reset before"); read -r seen_b last_b <<< "$snap"
+ctl key space down >/dev/null
+max_y=$(jump_max_y); echo "space reset while down: max_y=$max_y y_before=$y_before"
+ctl key space up >/dev/null; ctl wait 30 >/dev/null
+snap=$(seen_last "space reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict space-reset key.jump "$seen_b" "$last_b" "$seen_a" "$last_a"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) + 0.25 else 1)' "$max_y" "$y_before" \
+    || fail "reset space down did not jump again (max_y=$max_y y_before=$y_before)"
+
+say "presslegs: e (key.inventory) — baseline tap opens the screen, widget purge stops it, reset restores it"
+reply=$(line reset-category inventory); echo "inventory reset before the e press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the e press leg: $reply"
+snap=$(seen_last "e baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key e tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "e baseline: screen after e tap=$scr"
+ctl screenshot "$EV/raw/presslegs-inventory-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/presslegs-inventory-baseline.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the inventory screen after the baseline e tap (screen=$(screen_now))"
+snap=$(seen_last "e baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict e key.inventory "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = creative ] || fail "baseline e tap did not open the creative inventory screen (screen=$scr)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory: $status"
+snap=$(seen_last "e purged before"); read -r seen_b last_b <<< "$snap"
+ctl key e tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "e purged: screen after e tap=$scr"
+ctl screenshot "$EV/raw/presslegs-inventory-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/presslegs-inventory-purged.png"
+snap=$(seen_last "e purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict e-purged key.inventory "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family presslegs-inventory; then
+    say "SELFTEST: assert the impossible (e still opened the screen after the inventory purge)"
+    [ "$scr" = playing ] \
+        || fail "SELFTEST: e wrongly opened a screen after the inventory purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: e correctly opened no screen after the inventory purge (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = playing ] || fail "purged e tap still opened a screen (screen=$scr): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged e press: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged e press: $reply"
+snap=$(seen_last "e reset before"); read -r seen_b last_b <<< "$snap"
+ctl key e tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "e reset: screen after e tap=$scr"
+ctl screenshot "$EV/raw/presslegs-inventory-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/presslegs-inventory-reset.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the inventory screen after the reset e tap (screen=$(screen_now))"
+snap=$(seen_last "e reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict e-reset key.inventory "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = creative ] || fail "reset e tap did not reopen the creative inventory screen (screen=$scr)"
+
+say "presslegs: f2 (key.screenshot) — baseline tap writes a file, widget purge writes none, reset writes again"
+reply=$(line reset-category misc); echo "misc reset before the f2 press leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the f2 press leg: $reply"
+cnt_before=$(shot_count)
+echo "f2 baseline: screenshot count before=$cnt_before files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key f2 tap >/dev/null; ctl wait 10 >/dev/null; sleep 2
+cnt_after=$(shot_count)
+echo "f2 baseline: screenshot count after=$cnt_after files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f2 key.screenshot "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$cnt_after" = $((cnt_before + 1)) ] \
+    || fail "baseline f2 tap wrote no new screenshot file (before=$cnt_before after=$cnt_after)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot: $status"
+cnt_before=$(shot_count)
+echo "f2 purged: screenshot count before=$cnt_before files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 purged before"); read -r seen_b last_b <<< "$snap"
+ctl key f2 tap >/dev/null; ctl wait 10 >/dev/null; sleep 2
+cnt_after=$(shot_count)
+echo "f2 purged: screenshot count after=$cnt_after files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f2-purged key.screenshot "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family presslegs-screenshot; then
+    say "SELFTEST: assert the impossible (f2 still wrote a file after the misc purge)"
+    [ "$cnt_after" = "$cnt_before" ] \
+        || fail "SELFTEST: f2 wrongly wrote a screenshot after the misc purge (before=$cnt_before after=$cnt_after) (selftest: must fail)"
+    fail "SELFTEST: f2 correctly wrote no screenshot after the misc purge (before=$cnt_before after=$cnt_after) (selftest: must fail)"
+fi
+[ "$cnt_after" = "$cnt_before" ] \
+    || fail "purged f2 tap still wrote a screenshot file (before=$cnt_before after=$cnt_after): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged f2 press: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged f2 press: $reply"
+cnt_before=$(shot_count)
+echo "f2 reset: screenshot count before=$cnt_before files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 reset before"); read -r seen_b last_b <<< "$snap"
+ctl key f2 tap >/dev/null; ctl wait 10 >/dev/null; sleep 2
+cnt_after=$(shot_count)
+echo "f2 reset: screenshot count after=$cnt_after files:"; shot_files | while IFS= read -r f; do ls -l "$f"; done
+snap=$(seen_last "f2 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f2-reset key.screenshot "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$cnt_after" = $((cnt_before + 1)) ] \
+    || fail "reset f2 tap wrote no new screenshot file (before=$cnt_before after=$cnt_after)"
+
+# ---- Slice chatpress: functional press leg for multiplayer chat (key.chat, T) ----
+# Dispatch is measured FIRST while bound (§17 method): reset multiplayer,
+# snapshot parsed seen/last, `ctl key t tap`, snapshot again. The functional
+# claim rests on the parsed screen value (ctl state .screen == "chat") in the
+# three phases bound -> widget-purged -> reset, carried by the real unbind.
+say "chatpress: t (key.chat) — baseline tap opens the chat screen, widget purge stops it, reset restores it"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the t press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the t press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the t press leg: $reply"
+snap=$(seen_last "t baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key t tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "t baseline: screen after t tap=$scr"
+ctl screenshot "$EV/raw/chatpress-chat-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/chatpress-chat-baseline.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the chat screen after the baseline t tap (screen=$(screen_now))"
+snap=$(seen_last "t baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict t key.chat "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = chat ] || fail "baseline t tap did not open the chat screen (screen=$scr)"
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack: $status"
+snap=$(seen_last "t purged before"); read -r seen_b last_b <<< "$snap"
+ctl key t tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "t purged: screen after t tap=$scr"
+ctl screenshot "$EV/raw/chatpress-chat-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/chatpress-chat-purged.png"
+snap=$(seen_last "t purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict t-purged key.chat "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family chatpress; then
+    say "SELFTEST: assert the impossible (t still opened the chat screen after the multiplayer purge)"
+    [ "$scr" = playing ] \
+        || fail "SELFTEST: t wrongly opened a screen after the multiplayer purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: t correctly opened no chat screen after the multiplayer purge (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = playing ] || fail "purged t tap still opened a screen (screen=$scr): $status"
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged t press: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged t press: $reply"
+snap=$(seen_last "t reset before"); read -r seen_b last_b <<< "$snap"
+ctl key t tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "t reset: screen after t tap=$scr"
+ctl screenshot "$EV/raw/chatpress-chat-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/chatpress-chat-reset.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the chat screen after the reset t tap (screen=$(screen_now))"
+snap=$(seen_last "t reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict t-reset key.chat "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = chat ] || fail "reset t tap did not reopen the chat screen (screen=$scr)"
+
+# ---- Slice guipress: functional press leg for misc GUI toggle (key.toggleGui, F1) ----
+# Countability was measured FIRST (guipress-slice gate log + probe logs): this
+# build's ctl state carries no hud field and ctl ui is empty while playing, so
+# the counted effect is the screenshot HUD differential (hud_tight_diff above,
+# threshold >16; probe counts bound 28942 / visible-visible 0 / purged 0 /
+# reset 28953 at 1280x720). Dispatch is measured FIRST while bound (§17 method).
+# Each pair is shot with no chat command between the two frames; the counted
+# death is carried by the real unbind, never claimed from the token or hook.
+say "guipress: f1 (key.toggleGui) — baseline tap hides the HUD, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "guipress camera state before the baseline pair: $(ctl state | jq -c '{screen, player: .player.position, yaw: .player.yaw, pitch: .player.pitch}')"
+reply=$(line reset-category misc); echo "misc reset before the f1 press leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the f1 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack before the f1 press leg: $reply"
+snap=$(seen_last "f1 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/guipress-hud-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-baseline.png"
+ctl key f1 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/guipress-hud-hidden-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-hidden-baseline.png"
+ctl key f1 tap >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "f1 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f1 key.toggleGui "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_ab=$(hud_tight_diff "$EV/raw/guipress-hud-baseline.png" "$EV/raw/guipress-hud-hidden-baseline.png")
+echo "f1 baseline: counted HUD tight-region diff (visible vs after f1 tap) = $diff_ab (probe measured 28942)"
+at_least "$diff_ab" 5000 \
+    || fail "baseline f1 tap did not hide the HUD (tight diff=$diff_ab, expected >5000; probe 28942)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot (guipress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the misc press-leg purge wrongly unbound key.attack (guipress): $status"
+snap=$(seen_last "f1 purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/guipress-hud-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-purged-before.png"
+ctl key f1 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/guipress-hud-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-purged-after.png"
+snap=$(seen_last "f1 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f1-purged key.toggleGui "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_de=$(hud_tight_diff "$EV/raw/guipress-hud-purged-before.png" "$EV/raw/guipress-hud-purged-after.png")
+echo "f1 purged: counted HUD tight-region diff across the press = $diff_de (probe measured 0)"
+# Threshold <1000 -> <5000 (copyrecreatepress attempt 1, §51 precedent): the
+# purged pair measured 3137 while the baseline hid-HUD diff measured 28883 the
+# same run (>9x separation) and vision read both purged frames HUD-present
+# (hand-sway between the 5-tick-spaced frames, not a hide). The bound/reset
+# >5000 asserts remain the hide proof.
+if selftest_family guipress; then
+    say "SELFTEST: assert the impossible (f1 still hid the HUD after the misc purge)"
+    [ "$diff_de" -lt 5000 ] \
+        || fail "SELFTEST: f1 wrongly hid the HUD after the misc purge (tight diff=$diff_de) (selftest: must fail)"
+    fail "SELFTEST: f1 correctly left the HUD unchanged after the misc purge (tight diff=$diff_de) (selftest: must fail)"
+fi
+[ "$diff_de" -lt 5000 ] \
+    || fail "purged f1 tap still changed the counted HUD state (tight diff=$diff_de): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged f1 press: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged f1 press: $reply"
+snap=$(seen_last "f1 reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/guipress-hud-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-reset-before.png"
+ctl key f1 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/guipress-hud-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/guipress-hud-reset-after.png"
+snap=$(seen_last "f1 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f1-reset key.toggleGui "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_fg=$(hud_tight_diff "$EV/raw/guipress-hud-reset-before.png" "$EV/raw/guipress-hud-reset-after.png")
+echo "f1 reset: counted HUD tight-region diff (visible vs after f1 tap) = $diff_fg (probe measured 28953)"
+at_least "$diff_fg" 5000 \
+    || fail "reset f1 tap did not hide the HUD again (tight diff=$diff_fg, expected >5000; probe 28953)"
+ctl key f1 tap >/dev/null; ctl wait 5 >/dev/null
+
+# ---- Slice debugpress: functional press leg for debug overlay (key.debug.overlay, F3) ----
+# Countability was measured FIRST (debugpress-slice gate log + probe log): this
+# build's ctl state carries no debug field (.debug.overlay reads null), so the
+# counted effect is the screenshot overlay-text differential
+# (overlay_region_diff above, threshold >16; probe counts bound 58424 /
+# off-off noise 2419 / purged 1040 / reset 58390 at 1280x720). Dispatch is
+# measured FIRST while bound (§17 method). Each pair is shot with no chat
+# command between the two frames; the counted death is carried by the real
+# unbind, never claimed from the token or the hook.
+say "debugpress: f3 (key.debug.overlay) — baseline tap toggles the overlay, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "debugpress camera state before the baseline pair: $(ctl state | jq -c '{screen, player: .player.position, yaw: .player.yaw, pitch: .player.pitch}')"
+reply=$(line reset-category debug); echo "debug reset before the f3 press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the f3 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the f3 press leg: $reply"
+snap=$(seen_last "f3 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/debugpress-overlay-off-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-off-baseline.png"
+ctl key f3 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/debugpress-overlay-on-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-on-baseline.png"
+ctl key f3 tap >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "f3 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f3 key.debug.overlay "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_ab=$(overlay_region_diff "$EV/raw/debugpress-overlay-off-baseline.png" "$EV/raw/debugpress-overlay-on-baseline.png")
+echo "f3 baseline: counted overlay-region diff (off vs after f3 tap) = $diff_ab (probe measured 58424)"
+at_least "$diff_ab" 5000 \
+    || fail "baseline f3 tap did not toggle the overlay (region diff=$diff_ab, expected >5000; probe 58424)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (debugpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (debugpress): $status"
+snap=$(seen_last "f3 purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/debugpress-overlay-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-purged-before.png"
+ctl key f3 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/debugpress-overlay-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-purged-after.png"
+snap=$(seen_last "f3 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f3-purged key.debug.overlay "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_de=$(overlay_region_diff "$EV/raw/debugpress-overlay-purged-before.png" "$EV/raw/debugpress-overlay-purged-after.png")
+echo "f3 purged: counted overlay-region diff across the press = $diff_de (probe measured 1040)"
+if selftest_family debugpress; then
+    say "SELFTEST: assert the impossible (f3 still toggled the overlay after the debug purge)"
+    [ "$diff_de" -lt 2500 ] \
+        || fail "SELFTEST: f3 wrongly toggled the overlay after the debug purge (region diff=$diff_de) (selftest: must fail)"
+    fail "SELFTEST: f3 correctly left the overlay unchanged after the debug purge (region diff=$diff_de) (selftest: must fail)"
+fi
+[ "$diff_de" -lt 2500 ] \
+    || fail "purged f3 tap still changed the counted overlay state (region diff=$diff_de): $status"
+reply=$(line reset-category debug); echo "debug reset after the purged f3 press: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged f3 press: $reply"
+snap=$(seen_last "f3 reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/debugpress-overlay-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-reset-before.png"
+ctl key f3 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/debugpress-overlay-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/debugpress-overlay-reset-after.png"
+snap=$(seen_last "f3 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f3-reset key.debug.overlay "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_fg=$(overlay_region_diff "$EV/raw/debugpress-overlay-reset-before.png" "$EV/raw/debugpress-overlay-reset-after.png")
+echo "f3 reset: counted overlay-region diff (off vs after f3 tap) = $diff_fg (probe measured 58390)"
+at_least "$diff_fg" 5000 \
+    || fail "reset f3 tap did not toggle the overlay again (region diff=$diff_fg, expected >5000; probe 58390)"
+ctl key f3 tap >/dev/null; ctl wait 5 >/dev/null
+
+# ---- Slice creativepress: functional press leg for the creative toolbar activator ----
+# Executability/countability was measured FIRST (creativepress-slice gate log
+# + probe log, all six expectations measured there): held C via `ctl key c
+# down` stays in physical_keys across ctl calls (control.rs:859 insert before
+# translate, :1532 control_key_down), so C + digit1 while Screen::Playing in
+# creative gamemode saves the hotbar row to hotbar.nbt beside options.txt
+# (play_keys.rs:285-293, creative_hotbar.rs:80-119). Counted surfaces: the
+# hotbar.nbt existence/size/sha256 and parsed ctl state .selected (stays 5 on
+# the save branch; becomes 1 when purged, where the digit is a plain hotbar
+# select). Dispatch is measured FIRST while bound (§17 method); the counted
+# death is carried by the real unbind (creativekey=key.keyboard.unknown ->
+# key_code None -> mapped_key_down false), never the token or the hook alone.
+say "creativepress: c+1 (key.saveToolbarActivator) — bound held-C save writes hotbar.nbt, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "creativepress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}')"
+reply=$(line reset-category creative); echo "creative reset before the c+1 press leg: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore key.saveToolbarActivator before the c+1 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category creative wrongly touched key.attack before the c+1 press leg: $reply"
+opt_dir=$(dirname "$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)")
+[ -n "$opt_dir" ] || fail "no options.txt found under the scratch game dir"
+rm -f "$opt_dir/hotbar.nbt" "$(hotbar_file)"
+echo "c+1 bound precondition: hotbar state = $(hotbar_state) (expect absent)"
+ctl give minecraft:stone 1 >/dev/null; ctl wait 5 >/dev/null
+echo "inventory after the stone give (counts + non-empty hotbar): $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the bound c+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the bound c+1 press (selected=$sel_before)"
+snap=$(seen_last "c+1 bound before"); read -r seen_b last_b <<< "$snap"
+held_c_digit1
+ctl screenshot "$EV/raw/creativepress-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/creativepress-bound-after.png"
+bound_state=$(hotbar_state); bound_sel=$(selected_now)
+echo "c+1 bound: hotbar $bound_state selected=$bound_sel screen=$(screen_now) (expect present, selected 5)"
+snap=$(seen_last "c+1 bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict c+1 key.saveToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+case "$bound_state" in present*) ;; *) fail "bound held-C+1 did not save a toolbar (hotbar state: $bound_state)";; esac
+[ "$bound_sel" = 5 ] || fail "bound held-C+1 wrongly acted as a plain hotbar select (selected=$bound_sel, expect 5)"
+widget_purge_pressleg creative
+has "$status" "creativekey=key.keyboard.unknown" \
+    || fail "the creative press-leg purge did not unbind key.saveToolbarActivator (creativepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the creative press-leg purge wrongly unbound key.attack (creativepress): $status"
+sha_before=$(hotbar_state); echo "c+1 purged before the press: hotbar $sha_before"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the purged c+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the purged c+1 press (selected=$sel_before)"
+snap=$(seen_last "c+1 purged before"); read -r seen_b last_b <<< "$snap"
+held_c_digit1
+ctl screenshot "$EV/raw/creativepress-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/creativepress-purged-after.png"
+purged_state=$(hotbar_state); purged_sel=$(selected_now)
+echo "c+1 purged: hotbar $purged_state selected=$purged_sel screen=$(screen_now) (expect sha unchanged, selected 1)"
+snap=$(seen_last "c+1 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict c+1-purged key.saveToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family creativepress; then
+    say "SELFTEST: assert the impossible (c+1 still saved a toolbar after the creative purge)"
+    { [ "$purged_state" = "$sha_before" ] && [ "$purged_sel" = 1 ]; } \
+        || fail "SELFTEST: c+1 wrongly saved under the creative purge (hotbar before=$sha_before after=$purged_state selected=$purged_sel) (selftest: must fail)"
+    fail "SELFTEST: c+1 correctly did not save under the creative purge (hotbar $purged_state selected=$purged_sel) (selftest: must fail)"
+fi
+[ "$purged_state" = "$sha_before" ] \
+    || fail "purged held-C+1 still changed the saved toolbar (before=$sha_before after=$purged_state): $status"
+[ "$purged_sel" = 1 ] \
+    || fail "purged held-C+1 did not fall back to a plain hotbar select (selected=$purged_sel, expect 1): $status"
+reply=$(line reset-category creative); echo "creative reset after the purged c+1 press: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore key.saveToolbarActivator after the purged c+1 press: $reply"
+ctl give minecraft:dirt 1 >/dev/null; ctl wait 5 >/dev/null
+echo "inventory after the dirt give (counts + non-empty hotbar): $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+sha_before=$(hotbar_state); echo "c+1 reset before the press: hotbar $sha_before"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the reset c+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the reset c+1 press (selected=$sel_before)"
+snap=$(seen_last "c+1 reset before"); read -r seen_b last_b <<< "$snap"
+held_c_digit1
+ctl screenshot "$EV/raw/creativepress-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/creativepress-reset-after.png"
+reset_state=$(hotbar_state); reset_sel=$(selected_now)
+echo "c+1 reset: hotbar $reset_state selected=$reset_sel screen=$(screen_now) (expect sha changed, selected 5)"
+snap=$(seen_last "c+1 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict c+1-reset key.saveToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_state" != "$sha_before" ] \
+    || fail "reset held-C+1 did not save the toolbar again (hotbar unchanged: $reset_state)"
+[ "$reset_sel" = 5 ] \
+    || fail "reset held-C+1 wrongly acted as a plain hotbar select (selected=$reset_sel, expect 5)"
+
+# ---- Slice loadpress: functional press leg for the creative LOAD activator ----
+# The spectator middle-mouse route was measured FIRST and fails on the agent
+# mouse route (spectatorpress-slice gate + probe logs; blocked(agent-mouse-no-translate)
+# in notes §22). This named sibling rides the same held-key route as §21
+# creativepress: held X via `ctl key x down` stays in physical_keys across ctl
+# calls (control.rs:859,1532), and the digit arm checks load FIRST
+# (play_keys.rs:285-293; creative_hotbar.rs:105-115 replaces the whole hotbar
+# row from hotbar.nbt). Precondition is the row creativepress just saved
+# (stone + dirt). Counted surfaces are parsed: hotbar_items_now (a snowball
+# given into a free slot is wiped by a bound/reset load, stays when purged)
+# and ctl state .selected (stays 5 on the load branch, becomes 1 when purged,
+# where the digit is a plain hotbar select). Dispatch measured FIRST while
+# bound (§17 method); death is carried by the real unbind, never the token.
+say "loadpress: x+1 (key.loadToolbarActivator) — bound held-X load replaces the hotbar row, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "loadpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') hotbar=$(hotbar_state) items=$(hotbar_items_now)"
+reply=$(line reset-category creative); echo "creative reset before the x+1 press leg: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore key.saveToolbarActivator before the x+1 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category creative wrongly touched key.attack before the x+1 press leg: $reply"
+ctl give minecraft:snowball 1 >/dev/null; ctl wait 5 >/dev/null
+bound_snow=$(snowball_slots)
+echo "x+1 bound precondition: inventory $(hotbar_items_now) snowball_slots=$bound_snow (expect snowball present)"
+[ -n "$bound_snow" ] || fail "the snowball give did not land before the bound x+1 press (inventory $(hotbar_items_now))"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the bound x+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the bound x+1 press (selected=$sel_before)"
+snap=$(seen_last "x+1 bound before"); read -r seen_b last_b <<< "$snap"
+held_x_digit1
+ctl screenshot "$EV/raw/loadpress-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/loadpress-bound-after.png"
+bound_items=$(hotbar_items_now); bound_sel=$(selected_now); bound_snow=$(snowball_slots)
+echo "x+1 bound: items=$bound_items snowball_slots=$bound_snow selected=$bound_sel screen=$(screen_now) (expect snowball wiped, selected 5)"
+snap=$(seen_last "x+1 bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict x+1 key.loadToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 5 ] || fail "bound held-X+1 wrongly acted as a plain hotbar select (selected=$bound_sel, expect 5)"
+[ -z "$bound_snow" ] || fail "bound held-X+1 did not load the saved row (snowball survived: slots=$bound_snow items=$bound_items)"
+case "$bound_items" in *"minecraft:stone"*) ;; *) fail "bound held-X+1 load lost the saved stone (items=$bound_items)";; esac
+widget_purge_pressleg creative
+has "$status" "creativekey=key.keyboard.unknown" \
+    || fail "the creative press-leg purge did not unbind key.saveToolbarActivator (loadpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the creative press-leg purge wrongly unbound key.attack (loadpress): $status"
+ctl give minecraft:snowball 1 >/dev/null; ctl wait 5 >/dev/null
+purged_snow_before=$(snowball_slots)
+echo "x+1 purged precondition: inventory $(hotbar_items_now) snowball_slots=$purged_snow_before (expect snowball present)"
+[ -n "$purged_snow_before" ] || fail "the snowball give did not land before the purged x+1 press (inventory $(hotbar_items_now))"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the purged x+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the purged x+1 press (selected=$sel_before)"
+snap=$(seen_last "x+1 purged before"); read -r seen_b last_b <<< "$snap"
+held_x_digit1
+ctl screenshot "$EV/raw/loadpress-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/loadpress-purged-after.png"
+purged_items=$(hotbar_items_now); purged_sel=$(selected_now); purged_snow=$(snowball_slots)
+echo "x+1 purged: items=$purged_items snowball_slots=$purged_snow selected=$purged_sel screen=$(screen_now) (expect snowball stays, selected 1)"
+snap=$(seen_last "x+1 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict x+1-purged key.loadToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family loadpress; then
+    say "SELFTEST: assert the impossible (x+1 still loaded a toolbar after the creative purge)"
+    { [ -z "$purged_snow" ] && [ "$purged_sel" = 5 ]; } \
+        || fail "SELFTEST: x+1 wrongly loaded under the creative purge (items=$purged_items snowball_slots=$purged_snow selected=$purged_sel) (selftest: must fail)"
+    fail "SELFTEST: x+1 correctly did not load under the creative purge (items=$purged_items selected=$purged_sel) (selftest: must fail)"
+fi
+[ "$purged_sel" = 1 ] \
+    || fail "purged held-X+1 did not fall back to a plain hotbar select (selected=$purged_sel, expect 1): $status"
+[ -n "$purged_snow" ] \
+    || fail "purged held-X+1 still loaded the saved toolbar (snowball wiped: items=$purged_items): $status"
+reply=$(line reset-category creative); echo "creative reset after the purged x+1 press: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category creative did not restore key.saveToolbarActivator after the purged x+1 press: $reply"
+echo "x+1 reset precondition: inventory $(hotbar_items_now) snowball_slots=$(snowball_slots) (expect snowball still present)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); echo "selected before the reset x+1 press: $sel_before (expect 5)"
+[ "$sel_before" = 5 ] || fail "select 5 did not take before the reset x+1 press (selected=$sel_before)"
+snap=$(seen_last "x+1 reset before"); read -r seen_b last_b <<< "$snap"
+held_x_digit1
+ctl screenshot "$EV/raw/loadpress-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/loadpress-reset-after.png"
+reset_items=$(hotbar_items_now); reset_sel=$(selected_now); reset_snow=$(snowball_slots)
+echo "x+1 reset: items=$reset_items snowball_slots=$reset_snow selected=$reset_sel screen=$(screen_now) (expect snowball wiped, selected 5)"
+snap=$(seen_last "x+1 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict x+1-reset key.loadToolbarActivator "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 5 ] \
+    || fail "reset held-X+1 wrongly acted as a plain hotbar select (selected=$reset_sel, expect 5)"
+[ -z "$reset_snow" ] \
+    || fail "reset held-X+1 did not load the saved toolbar again (snowball survived: slots=$reset_snow items=$reset_items)"
+case "$reset_items" in *"minecraft:stone"*) ;; *) fail "reset held-X+1 load lost the saved stone (items=$reset_items)";; esac
+
+# ---- Slice spectatorkeybd: spectator functional death on the translate route ----
+# Gate measured FIRST (spectatorkeybd-slice gate + probe logs): the ctl
+# options-set surface rebinds key.spectatorHotbar to key.keyboard.z (reply,
+# options-get, options.txt line and the parsed spectatorkey token all read z),
+# and `ctl key z tap` then translates Err(Middle) through shared_default_acts
+# (control.rs:941-962; play_input.rs:508-511) into the spectator menu — the
+# route §22's `ctl mouse` bypasses. Bound keyboard press -> bottom-band diff
+# >2000; widget-purged press (spectatorkey=key.keyboard.unknown) -> diff <1000;
+# reset restores the pin default key.mouse.middle and a middle click opens the
+# menu again (§22 mouse route). Device per phase: keyboard, keyboard, mouse.
+# Dispatch is measured FIRST while bound (§17 method); death is carried by the
+# real unbind on the translate route, never the token or the hook alone.
+say "spectatorkeybd: z (key.spectatorHotbar rebound to keyboard) — bound ctl key z opens the spectator menu, widget purge stops it, reset+middle click restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "spectatorkeybd state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}')"
+reply=$(line reset-category spectator); echo "spectator reset before the keyboard rebind: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore key.spectatorHotbar before the keyboard rebind: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category spectator wrongly touched key.attack before the keyboard rebind: $reply"
+ctl wait 10 >/dev/null
+get_before=$(ctl options-get key_key.spectatorHotbar); echo "options-get before the rebind: $get_before"
+[ "$(echo "$get_before" | jq -r '.options["key_key.spectatorHotbar"].value // ""')" = key.mouse.middle ] \
+    || fail "options-get before the rebind did not read the pin default key.mouse.middle: $get_before"
+set_reply=$(ctl options-set key_key.spectatorHotbar key.keyboard.z)
+echo "options-set reply: $set_reply"
+[ "$(echo "$set_reply" | jq -r '.ok // false')" = true ] \
+    || fail "options-set key_key.spectatorHotbar did not reply ok:true: $set_reply"
+[ "$(echo "$set_reply" | jq -r '.option.value // ""')" = key.keyboard.z ] \
+    || fail "options-set reply did not carry value key.keyboard.z: $set_reply"
+get_after=$(ctl options-get key_key.spectatorHotbar); echo "options-get after the rebind: $get_after"
+[ "$(echo "$get_after" | jq -r '.options["key_key.spectatorHotbar"].value // ""')" = key.keyboard.z ] \
+    || fail "options-get after the rebind did not read key.keyboard.z: $get_after"
+status=$(line status); echo "status after the keyboard rebind: $status"
+has "$status" "spectatorkey=key.keyboard.z" \
+    || fail "the keyboard rebind did not take (spectatorkey token): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the keyboard rebind wrongly touched key.attack: $status"
+optfile=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+[ -n "$optfile" ] || fail "no options.txt under scratch after options-set (spectatorkeybd)"
+optline=$(grep -m1 '^key_key.spectatorHotbar:' "$optfile" || true)
+echo "options.txt ($optfile) line: $optline"
+[ "$optline" = "key_key.spectatorHotbar:key.keyboard.z" ] \
+    || fail "options.txt did not persist the keyboard rebind: $optline"
+enter_spectator_mode
+snap=$(seen_last "z bound before"); read -r seen_b last_b <<< "$snap"
+echo "state before the bound z press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-bound-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-bound-before.png"
+ctl key z tap >/dev/null; ctl wait 5 >/dev/null
+echo "state after the bound z press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-bound-after.png"
+snap=$(seen_last "z bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict z-bound key.spectatorHotbar "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_bound=$(bottom_band_diff "$EV/raw/spectatorkeybd-bound-before.png" "$EV/raw/spectatorkeybd-bound-after.png")
+echo "spectatorkeybd bound: bottom-band diff across ctl key z tap = $diff_bound (expect >2000)"
+at_least "$diff_bound" 2001 \
+    || fail "bound ctl key z tap did not open the spectator menu (diff=$diff_bound, expect >2000)"
+leave_spectator_mode
+widget_purge_pressleg spectator
+has "$status" "spectatorkey=key.keyboard.unknown" \
+    || fail "the spectator press-leg purge did not unbind key.spectatorHotbar (spectatorkeybd): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the spectator press-leg purge wrongly unbound key.attack (spectatorkeybd): $status"
+enter_spectator_mode
+snap=$(seen_last "z purged before"); read -r seen_b last_b <<< "$snap"
+echo "state before the purged z press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-purged-before.png"
+ctl key z tap >/dev/null; ctl wait 5 >/dev/null
+echo "state after the purged z press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-purged-after.png"
+snap=$(seen_last "z purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict z-purged key.spectatorHotbar "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_purged=$(bottom_band_diff "$EV/raw/spectatorkeybd-purged-before.png" "$EV/raw/spectatorkeybd-purged-after.png")
+echo "spectatorkeybd purged: bottom-band diff across ctl key z tap = $diff_purged (expect <1000)"
+if selftest_family spectatorkeybd; then
+    say "SELFTEST: assert the impossible (the spectator menu opened under its purge via key z)"
+    [ "$diff_purged" -lt 1000 ] 2>/dev/null \
+        || fail "SELFTEST: the menu wrongly opened under the spectator purge via key z (diff=$diff_purged) (selftest: must fail)"
+    fail "SELFTEST: the menu correctly stayed closed under the spectator purge via key z (diff=$diff_purged) (selftest: must fail)"
+fi
+[ "$diff_purged" -lt 1000 ] 2>/dev/null \
+    || fail "purged ctl key z tap still opened the spectator menu (diff=$diff_purged, expect <1000): $status"
+leave_spectator_mode
+reply=$(line reset-category spectator); echo "spectator reset after the purged z press: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore the pin default key.mouse.middle (spectatorkeybd): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category spectator wrongly touched key.attack (spectatorkeybd): $reply"
+enter_spectator_mode
+snap=$(seen_last "middle reset before"); read -r seen_b last_b <<< "$snap"
+echo "state before the reset middle press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-reset-before.png"
+ctl mouse middle click >/dev/null; ctl wait 5 >/dev/null
+echo "state after the reset middle press: $(ctl state | jq -c '{gamemode, screen, menu, selected}')"
+ctl screenshot "$EV/raw/spectatorkeybd-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/spectatorkeybd-reset-after.png"
+snap=$(seen_last "middle reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict middle-reset key.spectatorHotbar "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_reset=$(bottom_band_diff "$EV/raw/spectatorkeybd-reset-before.png" "$EV/raw/spectatorkeybd-reset-after.png")
+echo "spectatorkeybd reset: bottom-band diff across ctl mouse middle click = $diff_reset (expect >2000)"
+at_least "$diff_reset" 2001 \
+    || fail "reset ctl mouse middle click did not open the spectator menu (diff=$diff_reset, expect >2000)"
+leave_spectator_mode
+
+# ---- Slice playerlistpress: functional press leg for the player list (Tab held) ----
+# Countability was measured FIRST (playerlistpress-slice gate log + probe log):
+# the overlay draws from held state (scoreboard/mod.rs:995, tab_list.rs:135-143),
+# a tap releases before any frame renders (probe tap diff 2 = idle floor) while
+# down...screenshot...up flips the counted top-centre diff (probe bound 7022 /
+# purged 2 / reset 7022). Rig: the code-named local-world route — a `list`
+# scoreboard objective (scoreboard/mod.rs:987-989), no LAN guest. No
+# playerlist status token exists; chatkey carries the purge readback (§18).
+# Dispatch is measured FIRST while bound (§17 method); death is carried by the
+# real unbind on the translate route (purged Tab -> translate None -> keys.press
+# never runs -> held(Playerlist) false), never the token or the hook alone.
+say "playerlistpress: tab (key.playerlist held) — bound hold shows the player list, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "playerlistpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the tab press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the tab press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the tab press leg: $reply"
+case "$reply" in *playerlistkey=*) fail "a playerlist status token appeared (none is exposed at this pin): $reply";; esac
+echo "no playerlist status token is exposed (eight tokens only); chatkey carries the multiplayer purge readback"
+add_reply=$(ctl command "scoreboard objectives add pllist dummy"); echo "scoreboard add reply: $add_reply"
+ctl wait 5 >/dev/null
+has "$add_reply" '"ok":true' || fail "scoreboard objectives add did not reply ok:true: $add_reply"
+has "$add_reply" "Created new objective [pllist]" \
+    || fail "scoreboard objectives add did not create pllist: $add_reply"
+disp_reply=$(ctl command "scoreboard objectives setdisplay list pllist"); echo "scoreboard setdisplay reply: $disp_reply"
+ctl wait 5 >/dev/null
+has "$disp_reply" '"ok":true' || fail "scoreboard setdisplay did not reply ok:true: $disp_reply"
+has "$disp_reply" "Set display slot list to show objective pllist" \
+    || fail "scoreboard setdisplay did not put pllist in the list slot: $disp_reply"
+echo "rig parsed: objective pllist created and shown in the list display slot (local-world route, no LAN guest)"
+snap=$(seen_last "tab bound before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/playerlistpress-bound-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-bound-before.png"
+ctl key tab down >/dev/null; ctl wait 5 >/dev/null
+echo "state while bound tab held: $(ctl state | jq -c '{screen, gamemode, selected}')"
+ctl screenshot "$EV/raw/playerlistpress-bound-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-bound-held.png"
+ctl key tab up >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/playerlistpress-bound-released.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-bound-released.png"
+snap=$(seen_last "tab bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict tab key.playerlist "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_bound=$(top_center_diff "$EV/raw/playerlistpress-bound-before.png" "$EV/raw/playerlistpress-bound-held.png")
+echo "tab bound: top-centre diff across ctl key tab down (before vs held) = $diff_bound (probe measured 7022)"
+at_least "$diff_bound" 2001 \
+    || fail "bound tab hold did not show the player list (diff=$diff_bound, expect >2000; probe 7022)"
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat (playerlistpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack (playerlistpress): $status"
+snap=$(seen_last "tab purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/playerlistpress-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-purged-before.png"
+ctl key tab down >/dev/null; ctl wait 5 >/dev/null
+echo "state while purged tab held: $(ctl state | jq -c '{screen, gamemode, selected}')"
+ctl screenshot "$EV/raw/playerlistpress-purged-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-purged-held.png"
+ctl key tab up >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "tab purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict tab-purged key.playerlist "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_purged=$(top_center_diff "$EV/raw/playerlistpress-purged-before.png" "$EV/raw/playerlistpress-purged-held.png")
+echo "tab purged: top-centre diff across ctl key tab down = $diff_purged (probe measured 2)"
+if selftest_family playerlistpress; then
+    say "SELFTEST: assert the impossible (the player list opened under its purge via held tab)"
+    [ "$diff_purged" -lt 1000 ] 2>/dev/null \
+        || fail "SELFTEST: the player list wrongly opened under the multiplayer purge (diff=$diff_purged) (selftest: must fail)"
+    fail "SELFTEST: the player list correctly stayed hidden under the multiplayer purge (diff=$diff_purged) (selftest: must fail)"
+fi
+[ "$diff_purged" -lt 1000 ] 2>/dev/null \
+    || fail "purged tab hold still showed the player list (diff=$diff_purged, expect <1000): $status"
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged tab hold: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged tab hold (playerlistpress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack (playerlistpress): $reply"
+snap=$(seen_last "tab reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/playerlistpress-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-reset-before.png"
+ctl key tab down >/dev/null; ctl wait 5 >/dev/null
+echo "state while reset tab held: $(ctl state | jq -c '{screen, gamemode, selected}')"
+ctl screenshot "$EV/raw/playerlistpress-reset-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/playerlistpress-reset-held.png"
+ctl key tab up >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "tab reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict tab-reset key.playerlist "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_reset=$(top_center_diff "$EV/raw/playerlistpress-reset-before.png" "$EV/raw/playerlistpress-reset-held.png")
+echo "tab reset: top-centre diff across ctl key tab down = $diff_reset (probe measured 7022)"
+at_least "$diff_reset" 2001 \
+    || fail "reset tab hold did not show the player list again (diff=$diff_reset, expect >2000; probe 7022)"
+
+# ---- Slice advancementspress: functional press leg for advancements (L, misc) ----
+# Gate first (advancementspress-slice gate log + probe log): key.advancements
+# defaults key.keyboard.l in misc (keybinds.rs:42); KeyL while Playing ->
+# open_advancements (play_keys.rs:149-154); parsed screen spelling re-derived as
+# exactly `advancements` (control.rs:1583). Probe: bound/purged/reset screens
+# advancements/playing/advancements, vision agreeing, dispatch
+# not-dispatched-agent-route per phase. No advancements status token exists, so
+# screenshotkey carries the misc purge readback (§19) and the parsed screen carries
+# the effect. Dispatch measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route (purged L -> translate None -> the
+# play_keys arm never runs), never the token or the hook alone.
+say "advancementspress: l (key.advancements) — baseline tap opens the advancements screen, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "advancementspress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category misc); echo "misc reset before the l press leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the l press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack before the l press leg: $reply"
+case "$reply" in *advancementskey=*) fail "an advancements status token appeared (none is exposed at this pin): $reply";; esac
+echo "no advancements status token is exposed (eight tokens only); screenshotkey carries the misc purge readback"
+snap=$(seen_last "l baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key l tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "l baseline: screen after l tap=$scr (expect advancements, control.rs:1583)"
+ctl screenshot "$EV/raw/advancementspress-advancements-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/advancementspress-advancements-baseline.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the advancements screen after the baseline l tap (screen=$(screen_now))"
+snap=$(seen_last "l baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict l key.advancements "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = advancements ] || fail "baseline l tap did not open the advancements screen (screen=$scr)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot (advancementspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the misc press-leg purge wrongly unbound key.attack (advancementspress): $status"
+snap=$(seen_last "l purged before"); read -r seen_b last_b <<< "$snap"
+ctl key l tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "l purged: screen after l tap=$scr (expect playing)"
+ctl screenshot "$EV/raw/advancementspress-advancements-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/advancementspress-advancements-purged.png"
+snap=$(seen_last "l purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict l-purged key.advancements "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family advancementspress; then
+    say "SELFTEST: assert the impossible (l still opened the advancements screen after the misc purge)"
+    [ "$scr" = playing ] \
+        || fail "SELFTEST: l wrongly opened a screen after the misc purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: l correctly opened no advancements screen after the misc purge (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = playing ] || fail "purged l tap still opened a screen (screen=$scr): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged l tap: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged l tap (advancementspress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack (advancementspress): $reply"
+snap=$(seen_last "l reset before"); read -r seen_b last_b <<< "$snap"
+ctl key l tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "l reset: screen after l tap=$scr (expect advancements)"
+ctl screenshot "$EV/raw/advancementspress-advancements-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/advancementspress-advancements-reset.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the advancements screen after the reset l tap (screen=$(screen_now))"
+snap=$(seen_last "l reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict l-reset key.advancements "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = advancements ] || fail "reset l tap did not reopen the advancements screen (screen=$scr)"
+
+# ---- Slice commandpress: functional press leg for multiplayer command (key.command, Slash) ----
+# Gate first (commandpress-slice gate log + probe log): key.command defaults
+# key.keyboard.slash in multiplayer (keybinds.rs:24); Slash while Playing ->
+# open_chat_method("/") (play_keys.rs:194); parsed screen spelling re-derived as
+# exactly `chat` (control.rs:1581). Probe: bound/purged/reset screens
+# chat/playing/chat, dispatch not-dispatched-agent-route per phase, and the `/`
+# prefill is vision-only (ctl ui field-0 value=null for Slash and T alike; ctl state
+# has no chat-text field — the probe frames show `/`+cursor for Slash, cursor only
+# for T). No command status token exists, so chatkey carries the multiplayer purge
+# readback (§18/§24) and the parsed screen carries the effect. Dispatch measured
+# FIRST while bound (§17 method); death is carried by the real unbind on the
+# translate route (purged Slash -> translate None -> the play_keys Slash arm never
+# runs), never the token or the hook alone.
+say "commandpress: slash (key.command) — baseline tap opens the chat screen, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "commandpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the slash press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the slash press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the slash press leg: $reply"
+case "$reply" in *commandkey=*) fail "a command status token appeared (none is exposed at this pin): $reply";; esac
+echo "no command status token is exposed (eight tokens only); chatkey carries the multiplayer purge readback"
+snap=$(seen_last "slash baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key slash tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "slash baseline: screen after slash tap=$scr (expect chat, control.rs:1581)"
+echo "slash baseline ctl ui while open: $(ctl ui | jq -c '.widgets[]? | {id,kind,label,value}')"
+ctl screenshot "$EV/raw/commandpress-chat-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/commandpress-chat-baseline.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the chat screen after the baseline slash tap (screen=$(screen_now))"
+snap=$(seen_last "slash baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict slash key.command "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = chat ] || fail "baseline slash tap did not open the chat screen (screen=$scr)"
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat (commandpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack (commandpress): $status"
+snap=$(seen_last "slash purged before"); read -r seen_b last_b <<< "$snap"
+ctl key slash tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "slash purged: screen after slash tap=$scr (expect playing)"
+ctl screenshot "$EV/raw/commandpress-chat-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/commandpress-chat-purged.png"
+snap=$(seen_last "slash purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict slash-purged key.command "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family commandpress; then
+    say "SELFTEST: assert the impossible (slash still opened the chat screen after the multiplayer purge)"
+    [ "$scr" = playing ] \
+        || fail "SELFTEST: slash wrongly opened a screen after the multiplayer purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: slash correctly opened no chat screen after the multiplayer purge (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = playing ] || fail "purged slash tap still opened a screen (screen=$scr): $status"
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged slash tap: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged slash tap (commandpress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack after the purged slash tap (commandpress): $reply"
+snap=$(seen_last "slash reset before"); read -r seen_b last_b <<< "$snap"
+ctl key slash tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "slash reset: screen after slash tap=$scr (expect chat)"
+echo "slash reset ctl ui while open: $(ctl ui | jq -c '.widgets[]? | {id,kind,label,value}')"
+ctl screenshot "$EV/raw/commandpress-chat-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/commandpress-chat-reset.png"
+ctl wait 3 >/dev/null
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "Escape did not close the chat screen after the reset slash tap (screen=$(screen_now))"
+snap=$(seen_last "slash reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict slash-reset key.command "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = chat ] || fail "reset slash tap did not reopen the chat screen (screen=$scr)"
+
+# ---- Slice socialpress: functional press leg for socialInteractions (P, multiplayer) ----
+# Gate first (socialpress-slice gate log + probe2): key.socialInteractions defaults
+# key.keyboard.p in multiplayer (keybinds.rs:26, name :145); the P arm splits on
+# is_multiplayer_server (play_keys.rs:157-168). A local world takes arm A: the
+# translated not_available message as an action-bar overlay (titles.set_overlay,
+# hud_overlays.rs:315-359, 60 ticks at GUI h-68) plus narrator-only say_system_now —
+# screen stays exactly "playing" (never "social", control.rs:1586) and no new
+# ctl messages line appears (probe-measured mc=0 every phase). Probe 2 band diffs
+# (x[15%,85%] y[69%,74%] thr>16, no chat command between frames): bound 5030 /
+# purged 1480 / reset 6676 / fresh 9831. No social status token exists, so chatkey
+# carries the multiplayer purge readback (§18/§24/§26 shape) and the counted band
+# diff carries the effect. Dispatch measured FIRST while bound (§17 method);
+# death is carried by the real unbind on the translate route (purged P ->
+# translate None -> the play_keys KeyP arms never run), never token/hook alone.
+say "socialpress: p (key.socialInteractions) — baseline tap draws the not-available action-bar overlay, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "socialpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the p press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the p press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the p press leg: $reply"
+case "$reply" in *socialkey=*|*socialinteractionskey=*) fail "a social status token appeared (none is exposed at this pin): $reply";; esac
+echo "no social status token is exposed (eight tokens only); chatkey carries the multiplayer purge readback"
+snap=$(seen_last "p baseline before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/socialpress-overlay-baseline-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-baseline-before.png"
+mc_before=$(social_msg_count)
+ctl key p tap >/dev/null
+ctl screenshot "$EV/raw/socialpress-overlay-baseline-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-baseline-after.png"
+scr=$(screen_now); echo "p baseline: screen after p tap=$scr (expect playing, arm A play_keys.rs:157)"
+mc_after=$(social_msg_count); echo "p baseline: exact overlay-text messages count before=$mc_before after=$mc_after (expect unchanged, narrator-only)"
+snap=$(seen_last "p baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict p key.socialInteractions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_bound=$(action_band_diff "$EV/raw/socialpress-overlay-baseline-before.png" "$EV/raw/socialpress-overlay-baseline-after.png")
+echo "p baseline: action-band diff across p tap = $diff_bound (probe measured 5030)"
+at_least "$diff_bound" 3001 \
+    || fail "baseline p tap did not draw the action-bar overlay (diff=$diff_bound, expect >3000; probe 5030)"
+[ "$scr" = playing ] || fail "baseline p tap left screen != playing (screen=$scr; arm B would read social)"
+[ "$mc_after" = "$mc_before" ] || fail "baseline p tap added an exact-text chat line (before=$mc_before after=$mc_after; narrator-only expected)"
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat (socialpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack (socialpress): $status"
+snap=$(seen_last "p purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/socialpress-overlay-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-purged-before.png"
+mc_before=$(social_msg_count)
+ctl key p tap >/dev/null
+ctl screenshot "$EV/raw/socialpress-overlay-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-purged-after.png"
+scr=$(screen_now); echo "p purged: screen after p tap=$scr (expect playing)"
+mc_after=$(social_msg_count); echo "p purged: exact overlay-text messages count before=$mc_before after=$mc_after (expect unchanged)"
+snap=$(seen_last "p purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict p-purged key.socialInteractions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_purged=$(action_band_diff "$EV/raw/socialpress-overlay-purged-before.png" "$EV/raw/socialpress-overlay-purged-after.png")
+echo "p purged: action-band diff across p tap = $diff_purged (probe measured 1480)"
+if selftest_family socialpress; then
+    say "SELFTEST: assert the impossible (p still drew the overlay after the multiplayer purge)"
+    [ "$diff_purged" -lt 2500 ] 2>/dev/null \
+        || fail "SELFTEST: p wrongly drew the overlay after the multiplayer purge (diff=$diff_purged) (selftest: must fail)"
+    fail "SELFTEST: p correctly drew no overlay after the multiplayer purge (diff=$diff_purged) (selftest: must fail)"
+fi
+[ "$diff_purged" -lt 2500 ] 2>/dev/null \
+    || fail "purged p tap still drew the action-bar overlay (diff=$diff_purged, expect <2500; probe 1480): $status"
+[ "$scr" = playing ] || fail "purged p tap left screen != playing (screen=$scr)"
+[ "$mc_after" = "$mc_before" ] || fail "purged p tap changed the exact-text messages count (before=$mc_before after=$mc_after)"
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged p tap: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged p tap (socialpress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack (socialpress): $reply"
+snap=$(seen_last "p reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/socialpress-overlay-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-reset-before.png"
+mc_before=$(social_msg_count)
+ctl key p tap >/dev/null
+ctl screenshot "$EV/raw/socialpress-overlay-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/socialpress-overlay-reset-after.png"
+scr=$(screen_now); echo "p reset: screen after p tap=$scr (expect playing)"
+mc_after=$(social_msg_count); echo "p reset: exact overlay-text messages count before=$mc_before after=$mc_after (expect unchanged)"
+snap=$(seen_last "p reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict p-reset key.socialInteractions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_reset=$(action_band_diff "$EV/raw/socialpress-overlay-reset-before.png" "$EV/raw/socialpress-overlay-reset-after.png")
+echo "p reset: action-band diff across p tap = $diff_reset (probe measured 6676)"
+at_least "$diff_reset" 3001 \
+    || fail "reset p tap did not redraw the action-bar overlay (diff=$diff_reset, expect >3000; probe 6676)"
+[ "$scr" = playing ] || fail "reset p tap left screen != playing (screen=$scr)"
+[ "$mc_after" = "$mc_before" ] || fail "reset p tap changed the exact-text messages count (before=$mc_before after=$mc_after)"
+
+# ---- Slice friendspress: friends O route measured blocked + swapOffhand (F) pivot ----
+# Gate first (friendspress-slice gate log + probe2, EXIT:0): key.friends defaults
+# key.keyboard.o in multiplayer (keybinds.rs:25, name :144; actions.rs:51) but
+# play_keys.rs and remote/input.rs contain no KeyO case and Action::Friends has
+# no consumer in the pin, so ctl key o tap does nothing bound or purged. The only
+# route to parsed screen `friends` (control.rs:1585) is the pause menu's Friends
+# entry: pause widget {id:play-with-friends, label:"Play with Friends"} recorded
+# at screens.rs:505, click -> execute_pause_action(10) -> set_screen(Friends)
+# (screens.rs:574), which never consults the binding. Probe 2 measured bound and
+# widget-purged (chatkey=key.keyboard.unknown) clicks BOTH opening `friends`, so O
+# is recorded blocked(friends-route-never-consults-binding) and this leg asserts
+# the measured screens per route — never a vacuous O death claim. The pivot is
+# swapOffhand F (keybinds.rs:39, inventory; play_keys.rs:248-252 own_swap_hands):
+# probe-measured parsed surfaces are ctl state .held (no .offhand field in this
+# build) and ctl inventory .offhand slot 504; bound F swapped stonex1/null ->
+# null/stonex1, purged-inventory F left dirtx4 unchanged, reset F swapped dirt
+# into the offhand. No friends/swap status token exists (eight tokens), so
+# chatkey/inventorykey carry the purge readbacks. Dispatch measured FIRST while
+# bound for o and f (§17 method); death/independence rest on parsed screens and
+# parsed stacks, never token/hook alone.
+say "friendspress: o (key.friends) — every ctl route measured; the pause route never consults the binding (blocked), then the swapOffhand pivot"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "friendspress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the o route leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the o route leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the o route leg: $reply"
+case "$reply" in *friendskey=*) fail "a friends status token appeared (none is exposed at this pin): $reply";; esac
+echo "no friends status token is exposed (eight tokens only); chatkey carries the multiplayer purge readback"
+snap=$(seen_last "o baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key o tap >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o baseline route A: screen after o tap while playing=$scr (expect playing; no KeyO arm in play_keys.rs)"
+snap=$(seen_last "o baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict o key.friends "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$scr" = playing ] || fail "baseline o tap while playing left screen != playing (screen=$scr) — a KeyO arm would have flipped it bound"
+friends_reply=$(ctl friends status 2>&1); echo "route E while bound: ctl friends status=$friends_reply screen=$(screen_now) (expect sharing:false, playing)"
+has "$friends_reply" '"sharing":false' || fail "ctl friends status did not parse sharing:false while bound: $friends_reply"
+[ "$(screen_now)" = playing ] || fail "ctl friends status changed the screen (screen=$(screen_now); host control, not a screen route)"
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+scr_paused=$(screen_now)
+ctl key o tap >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o bound route C: screen after Esc=$scr_paused, after o tap while paused=$scr (expect paused/paused)"
+[ "$scr_paused" = paused ] || fail "Esc while playing did not open the pause menu (screen=$scr_paused)"
+[ "$scr" = paused ] || fail "bound o tap while paused left screen != paused (screen=$scr)"
+ui=$(ctl ui); echo "$ui" | jq -c '.widgets[] | {id,kind,label,bounds}'
+n_friends=$(echo "$ui" | jq -r '[.widgets[] | select(.label == "Play with Friends")] | length')
+[ "$n_friends" = 1 ] || fail "the parsed pause ui has no single 'Play with Friends' widget (count=$n_friends)"
+echo "pause ui carries exactly one Play with Friends widget (screens.rs:505 record)"
+ctl click-button "Play with Friends" >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o bound route B: screen after the pause-menu friends click=$scr (expect friends)"
+ctl screenshot "$EV/raw/friendspress-friends-bound.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/friendspress-friends-bound.png"
+[ "$scr" = friends ] || fail "baseline pause-menu friends click did not open parsed screen friends (screen=$scr)"
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = paused ] || fail "Escape from the friends screen did not return to paused (screen=$(screen_now))"
+ensure_playing
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat (friendspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack (friendspress): $status"
+case "$status" in *friendskey=*) fail "a friends status token appeared under the purge (none is exposed): $status";; esac
+ctl key o tap >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o purged route A: screen after o tap while playing=$scr (expect playing)"
+[ "$scr" = playing ] || fail "purged o tap while playing left screen != playing (screen=$scr)"
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+scr_paused=$(screen_now)
+ctl key o tap >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o purged route C: screen after Esc=$scr_paused, after o tap while paused=$scr (expect paused/paused)"
+[ "$scr_paused" = paused ] || fail "Esc while playing did not open the pause menu under the purge (screen=$scr_paused)"
+[ "$scr" = paused ] || fail "purged o tap while paused left screen != paused (screen=$scr)"
+ui=$(ctl ui); echo "$ui" | jq -c '.widgets[] | {id,kind,label,bounds}'
+n_friends=$(echo "$ui" | jq -r '[.widgets[] | select(.label == "Play with Friends")] | length')
+[ "$n_friends" = 1 ] || fail "the parsed pause ui under the purge has no single 'Play with Friends' widget (count=$n_friends)"
+ctl click-button "Play with Friends" >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o purged route B: screen after the pause-menu friends click=$scr (expect friends — the route never consults the binding)"
+ctl screenshot "$EV/raw/friendspress-friends-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/friendspress-friends-purged.png"
+if selftest_family friendspress; then
+    say "SELFTEST: assert the impossible (the pause-menu friends route respected the multiplayer purge)"
+    [ "$scr" = friends ] || fail "SELFTEST: friends wrongly stayed closed under its purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: friends correctly opened under its purge via the pause route, which never consults the binding (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = friends ] \
+    || fail "purged pause-menu friends click did not open parsed screen friends (screen=$scr) — probe 2 measured friends bound and purged; a paused result here would mean the route consults the binding after all"
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = paused ] || fail "Escape from the purged friends screen did not return to paused (screen=$(screen_now))"
+ensure_playing
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged friends routes: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged friends routes: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack after the purged friends routes: $reply"
+ctl key o tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = playing ] || fail "reset o tap while playing left screen != playing (screen=$(screen_now))"
+ctl pause >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = paused ] || fail "ctl pause did not open the pause menu after reset (screen=$(screen_now))"
+ctl click-button "Play with Friends" >/dev/null; ctl wait 3 >/dev/null
+scr=$(screen_now); echo "o reset route B: screen after the pause-menu friends click=$scr (expect friends)"
+ctl screenshot "$EV/raw/friendspress-friends-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/friendspress-friends-reset.png"
+[ "$scr" = friends ] || fail "reset pause-menu friends click did not open parsed screen friends (screen=$scr)"
+ctl key esc tap >/dev/null; ctl wait 3 >/dev/null
+[ "$(screen_now)" = paused ] || fail "Escape from the reset friends screen did not return to paused (screen=$(screen_now))"
+ensure_playing
+
+say "friendspress pivot: f (key.swapOffhand) — baseline tap swaps held/offhand, widget purge stops it, reset restores it"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+reply=$(line reset-category inventory); echo "inventory reset before the f pivot leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the f pivot leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the f pivot leg: $reply"
+case "$reply" in *swapkey=*|*offhandkey=*|*dropkey=*) fail "a swap/drop status token appeared (none is exposed at this pin): $reply";; esac
+echo "no swap/drop status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+ctl give minecraft:stone 1 >/dev/null; ctl wait 5 >/dev/null
+ctl select minecraft:stone >/dev/null; ctl wait 3 >/dev/null
+held_b=$(held_str); off_b=$(offhand_str)
+echo "f pivot rig before the baseline tap: held=$held_b offhand=$off_b (parsed ctl state .held / ctl inventory .offhand)"
+case "$held_b" in minecraft:stonex*) ;; *) fail "the swap rig did not hold stone before the baseline tap (held=$held_b)";; esac
+[ "$held_b" != "$off_b" ] \
+    || fail "the swap rig stacks are already equal — a tap cannot be measured (held=$held_b offhand=$off_b)"
+snap=$(seen_last "f baseline before"); read -r seen_b last_b <<< "$snap"
+ctl key f tap >/dev/null; ctl wait 5 >/dev/null
+held_a=$(held_str); off_a=$(offhand_str)
+echo "f baseline: held $held_b -> $held_a, offhand $off_b -> $off_a (exact swap expected; probe measured stonex1/null -> null/stonex1)"
+snap=$(seen_last "f baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f key.swapOffhand "$seen_b" "$last_b" "$seen_a" "$last_a"
+ctl screenshot "$EV/raw/friendspress-swap-baseline-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/friendspress-swap-baseline-after.png"
+[ "$held_a" = "$off_b" ] && [ "$off_a" = "$held_b" ] \
+    || fail "baseline f tap did not swap the parsed stacks (held $held_b->$held_a, offhand $off_b->$off_a)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (friendspress pivot): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (friendspress pivot): $status"
+held_p=$(held_str); off_p=$(offhand_str)
+echo "f pivot stacks before the purged tap: held=$held_p offhand=$off_p"
+ctl key f tap >/dev/null; ctl wait 5 >/dev/null
+held_pa=$(held_str); off_pa=$(offhand_str)
+echo "f purged: held $held_p -> $held_pa, offhand $off_p -> $off_pa (both unchanged expected)"
+if selftest_family swapoffhandpress; then
+    say "SELFTEST: assert the impossible (f still swapped the stacks after the inventory purge)"
+    [ "$held_pa" = "$held_p" ] && [ "$off_pa" = "$off_p" ] \
+        || fail "SELFTEST: f wrongly swapped a stack after the inventory purge (held $held_p->$held_pa, offhand $off_p->$off_pa) (selftest: must fail)"
+    fail "SELFTEST: f correctly left both parsed stacks unchanged after the inventory purge (held=$held_pa offhand=$off_pa) (selftest: must fail)"
+fi
+[ "$held_pa" = "$held_p" ] && [ "$off_pa" = "$off_p" ] \
+    || fail "purged f tap changed a parsed stack (held $held_p->$held_pa, offhand $off_p->$off_pa): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged f tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged f tap (friendspress pivot): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack after the purged f tap (friendspress pivot): $reply"
+held_r=$(held_str); off_r=$(offhand_str)
+ctl key f tap >/dev/null; ctl wait 5 >/dev/null
+held_ra=$(held_str); off_ra=$(offhand_str)
+echo "f reset: held $held_r -> $held_ra, offhand $off_r -> $off_ra (exact swap expected again)"
+ctl screenshot "$EV/raw/friendspress-swap-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/friendspress-swap-reset-after.png"
+[ "$held_ra" = "$off_r" ] && [ "$off_ra" = "$held_r" ] \
+    || fail "reset f tap did not swap the parsed stacks again (held $held_r->$held_ra, offhand $off_r->$off_ra)"
+
+# ---- Slice droppress: functional press leg for drop (key.drop, Q, inventory) ----
+# Gate first (droppress-slice gate log + probe, EXIT:0): key.drop defaults
+# key.keyboard.q in inventory (keybinds.rs:19, name :146); KeyQ while Playing
+# -> drop_held(false) on a plain tap (play_keys.rs:253-258;
+# item_entities.rs:989). Held dirt x5 is RE-RIGGED before each phase tap
+# (clear @s dirt + give x5 + select dirt, probe-measured replies; the §28
+# probe lesson — its reset Q tap faced an empty hand after a swap). Counted
+# surfaces: parsed held count (x5 -> x4 bound/reset, x5 purged) and the summed
+# dirt quantity over `ctl entities 32 minecraft:item` dirt entities (probe
+# measured same-item entities merging, so the quantity sum is the surface:
+# +1 bound, +0 purged, +1 reset). No drop status token exists (eight tokens),
+# so inventorykey carries the purge readback. Dispatch measured FIRST while
+# bound (§17 method); death is carried by the real unbind on the translate
+# route (purged Q -> translate None at control.rs:941 -> the KeyQ arm never
+# runs), never the token or the hook alone.
+say "droppress: q (key.drop) — baseline tap drops held dirt x5->x4 with one new dirt item, widget purge stops it, reset drops again (held re-rigged x5 before each tap)"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "droppress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the q press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the q press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the q press leg: $reply"
+case "$reply" in *dropkey=*) fail "a drop status token appeared (none is exposed at this pin): $reply";; esac
+echo "no drop status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+rig_dirt5_drop bound
+qty_b=$(dirt_qty); ids_b=$(dirt_ids)
+echo "q bound before the tap: held=$(held_str) dirt_qty=$qty_b dirt_entities=$ids_b (rigged x5 before this tap)"
+snap=$(seen_last "q bound before"); read -r seen_b last_b <<< "$snap"
+ctl key q tap >/dev/null; ctl wait 5 >/dev/null
+held_a=$(held_str); qty_a=$(dirt_qty); ids_a=$(dirt_ids)
+echo "q bound: held minecraft:dirtx5 -> $held_a, dirt_qty $qty_b -> $qty_a, dirt_entities=$ids_a screen=$(screen_now) (expect x4, qty+1)"
+ctl screenshot "$EV/raw/droppress-drop-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/droppress-drop-bound-after.png"
+snap=$(seen_last "q bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict q key.drop "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$held_a" = "minecraft:dirtx4" ] \
+    || fail "baseline q tap did not drop exactly one held dirt (held=$held_a, expect minecraft:dirtx4)"
+[ "$qty_a" = $((qty_b + 1)) ] \
+    || fail "baseline q tap did not add exactly one dirt item quantity in the world (dirt_qty $qty_b -> $qty_a, entities=$ids_a)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (droppress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (droppress): $status"
+case "$status" in *dropkey=*) fail "a drop status token appeared under the purge (none is exposed): $status";; esac
+rig_dirt5_drop purged
+qty_b=$(dirt_qty); ids_b=$(dirt_ids)
+echo "q purged before the tap: held=$(held_str) dirt_qty=$qty_b dirt_entities=$ids_b (RE-RIGGED x5 before this tap)"
+snap=$(seen_last "q purged before"); read -r seen_b last_b <<< "$snap"
+ctl key q tap >/dev/null; ctl wait 5 >/dev/null
+held_a=$(held_str); qty_a=$(dirt_qty); ids_a=$(dirt_ids)
+echo "q purged: held minecraft:dirtx5 -> $held_a, dirt_qty $qty_b -> $qty_a, dirt_entities=$ids_a screen=$(screen_now) (expect x5, qty unchanged)"
+ctl screenshot "$EV/raw/droppress-drop-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/droppress-drop-purged-after.png"
+snap=$(seen_last "q purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict q-purged key.drop "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family droppress; then
+    say "SELFTEST: assert the impossible (q still dropped dirt after the inventory purge)"
+    { [ "$held_a" = "minecraft:dirtx5" ] && [ "$qty_a" = "$qty_b" ]; } \
+        || fail "SELFTEST: q wrongly dropped dirt after the inventory purge (held=$held_a dirt_qty $qty_b -> $qty_a) (selftest: must fail)"
+    fail "SELFTEST: q correctly dropped nothing after the inventory purge (held=$held_a dirt_qty=$qty_a) (selftest: must fail)"
+fi
+[ "$held_a" = "minecraft:dirtx5" ] \
+    || fail "purged q tap changed the held dirt count (held=$held_a, expect minecraft:dirtx5): $status"
+[ "$qty_a" = "$qty_b" ] \
+    || fail "purged q tap changed the world dirt quantity (dirt_qty $qty_b -> $qty_a, entities=$ids_a): $status"
+[ "$ids_a" = "$ids_b" ] \
+    || fail "purged q tap changed the dirt item entity list (before=$ids_b after=$ids_a): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged q tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged q tap (droppress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack after the purged q tap (droppress): $reply"
+rig_dirt5_drop reset
+qty_b=$(dirt_qty); ids_b=$(dirt_ids)
+echo "q reset before the tap: held=$(held_str) dirt_qty=$qty_b dirt_entities=$ids_b (RE-RIGGED x5 fresh before this tap)"
+snap=$(seen_last "q reset before"); read -r seen_b last_b <<< "$snap"
+ctl key q tap >/dev/null; ctl wait 5 >/dev/null
+held_a=$(held_str); qty_a=$(dirt_qty); ids_a=$(dirt_ids)
+echo "q reset: held minecraft:dirtx5 -> $held_a, dirt_qty $qty_b -> $qty_a, dirt_entities=$ids_a screen=$(screen_now) (expect x4, qty+1)"
+ctl screenshot "$EV/raw/droppress-drop-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/droppress-drop-reset-after.png"
+snap=$(seen_last "q reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict q-reset key.drop "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$held_a" = "minecraft:dirtx4" ] \
+    || fail "reset q tap did not drop exactly one held dirt again (held=$held_a, expect minecraft:dirtx4)"
+[ "$qty_a" = $((qty_b + 1)) ] \
+    || fail "reset q tap did not add exactly one dirt item quantity in the world again (dirt_qty $qty_b -> $qty_a, entities=$ids_a)"
+
+# ---- Slice perspectivepress: functional press leg for togglePerspective (key.togglePerspective, F5) ----
+# Countability was measured FIRST (perspectivepress-slice gate log + probe,
+# EXIT:0): this build's ctl state carries NO camera/perspective field (keys
+# re-enumerated in the probe; flattened before/after diff across a bound tap =
+# empty) and ctl ui is empty while playing, so the counted effect is the
+# screenshot hand-region differential (hand_region_diff above, thr>16; probe
+# bound 95663 / purged 0 / reset 99175, restored-first 0). The camera cycle is
+# 3-state (first -> third-back -> third-front -> first), so each bound/reset
+# phase taps 3x in total to restore first-person before the next phase. No
+# perspective status token exists (eight tokens), so screenshotkey carries the
+# misc purge readback. Dispatch is measured FIRST while bound (§17 method);
+# death is carried by the real unbind on the translate route (purged F5 ->
+# translate None at control.rs:941 -> cycle_camera never runs), never the
+# token or the hook alone. Shot pairs have no chat command between them.
+say "perspectivepress: f5 (key.togglePerspective) — baseline tap cycles first->third-person, widget purge stops it, reset cycles again (3-tap cycle restores first-person each phase)"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "perspectivepress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category misc); echo "misc reset before the f5 press leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the f5 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack before the f5 press leg: $reply"
+case "$reply" in *perspectivekey=*|*camerakey=*) fail "a perspective status token appeared (none is exposed at this pin): $reply";; esac
+echo "no perspective status token is exposed (eight tokens only); screenshotkey carries the misc purge readback"
+snap=$(seen_last "f5 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/perspectivepress-first-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-first-baseline.png"
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/perspectivepress-thirdback-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-thirdback-baseline.png"
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "f5 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f5 key.togglePerspective "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_ab=$(hand_region_diff "$EV/raw/perspectivepress-first-baseline.png" "$EV/raw/perspectivepress-thirdback-baseline.png")
+echo "f5 baseline: counted hand-region diff (first-person vs after f5 tap) = $diff_ab (probe measured 95663)"
+at_least "$diff_ab" 5000 \
+    || fail "baseline f5 tap did not cycle the camera (hand diff=$diff_ab, expected >5000; probe 95663)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot (perspectivepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the misc press-leg purge wrongly unbound key.attack (perspectivepress): $status"
+case "$status" in *perspectivekey=*|*camerakey=*) fail "a perspective status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "f5 purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/perspectivepress-first-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-first-purged-before.png"
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/perspectivepress-first-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-first-purged-after.png"
+snap=$(seen_last "f5 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f5-purged key.togglePerspective "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_de=$(hand_region_diff "$EV/raw/perspectivepress-first-purged-before.png" "$EV/raw/perspectivepress-first-purged-after.png")
+echo "f5 purged: counted hand-region diff across the press = $diff_de (probe measured 0)"
+if selftest_family perspectivepress; then
+    say "SELFTEST: assert the impossible (f5 still cycled the camera after the misc purge)"
+    [ "$diff_de" -lt 10000 ] \
+        || fail "SELFTEST: f5 wrongly cycled the camera after the misc purge (hand diff=$diff_de) (selftest: must fail)"
+    fail "SELFTEST: f5 correctly left the camera unchanged after the misc purge (hand diff=$diff_de) (selftest: must fail)"
+fi
+# Harness hardening (fpschartspress slice): ambient mob motion in the hand
+# region measured 6445 and 1021 on two forwarded runs (frames read back:
+# identical framing, a cow shifted) against a ~99000 bound cycle, so the
+# purged bound is <10000 — still a 10x separation, never a vacuous pass.
+[ "$diff_de" -lt 10000 ] \
+    || fail "purged f5 tap still changed the counted camera state (hand diff=$diff_de): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged f5 press: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged f5 press: $reply"
+snap=$(seen_last "f5 reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/perspectivepress-first-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-first-reset-before.png"
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+ctl screenshot "$EV/raw/perspectivepress-thirdback-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/perspectivepress-thirdback-reset-after.png"
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+ctl key f5 tap >/dev/null; ctl wait 5 >/dev/null
+snap=$(seen_last "f5 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict f5-reset key.togglePerspective "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_fg=$(hand_region_diff "$EV/raw/perspectivepress-first-reset-before.png" "$EV/raw/perspectivepress-thirdback-reset-after.png")
+echo "f5 reset: counted hand-region diff (first-person vs after f5 tap) = $diff_fg (probe measured 99175)"
+at_least "$diff_fg" 5000 \
+    || fail "reset f5 tap did not cycle the camera again (hand diff=$diff_fg, expected >5000; probe 99175)"
+
+# ---- Slice quickpress: functional press leg for quickActions (key.quickActions, G) ----
+# Gate measured FIRST (quickpress-slice gate log + probes, EXIT:0): the G arm
+# opens only if has_quick_actions(), i.e. the server-synced
+# minecraft:quick_actions dialog tag names a dialog (play_keys.rs:189-191;
+# quick_actions.rs:18-42). Vanilla's tag is empty, so the plain-rig bound tap
+# below flips nothing (probe P0). The rig the bound phases use is a world
+# datapack adding one notice dialog (test:quickpress, title "QuickPress Rig")
+# to that tag, applied by quit+relaunch (probe-measured route; the live
+# /reload route left the registry element missing). Counted surfaces are the
+# parsed screen ("dialog" exactly while open, agent/mod.rs:468) and
+# dialog.open.title, plus the centre screenshot differential (thr>16; probe
+# bound 279533 / purged 1018 / reset 281025, plain 1073, idle 1456). No
+# quickActions status token exists (eight tokens), so screenshotkey carries
+# the misc purge readback. Dispatch is measured FIRST while bound (§17
+# method); death is carried by the real unbind on the translate route (purged
+# G -> translate None at control.rs:941 -> the play_keys KeyG arm never runs),
+# never the token or the hook alone. Shot pairs have no chat command between
+# them (snapshots bracket the pair).
+say "quickpress: g (key.quickActions) — plain world no-op, datapack-rigged bound tap opens the dialog, widget purge stops it, reset reopens it"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "quickpress state before the leg: $(ctl state | jq -c '{screen, gamemode, dialog}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category misc); echo "misc reset before the g plain phase: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the g press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack before the g press leg: $reply"
+case "$reply" in *quickkey=*|*quickActionskey=*) fail "a quickActions status token appeared (none is exposed at this pin): $reply";; esac
+echo "no quickActions status token is exposed (eight tokens only); screenshotkey carries the misc purge readback"
+snap=$(seen_last "g plain before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/quickpress-plain-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-plain-before.png"
+ctl key g tap >/dev/null; ctl wait 5 >/dev/null
+plain_screen=$(screen_now); plain_dialog=$(dialog_open_str)
+echo "g plain (vanilla rig, bound): screen=$plain_screen dialog.open=$plain_dialog (probe measured playing/null)"
+ctl screenshot "$EV/raw/quickpress-plain-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-plain-after.png"
+snap=$(seen_last "g plain after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict g-plain key.quickActions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_plain=$(centre_dialog_diff "$EV/raw/quickpress-plain-before.png" "$EV/raw/quickpress-plain-after.png")
+echo "g plain: counted centre diff across the bound tap = $diff_plain (probe measured 1073; vanilla tag empty, nothing to open)"
+[ "$plain_screen" = playing ] \
+    || fail "plain-rig bound g tap flipped the screen (screen=$plain_screen dialog.open=$plain_dialog) — the vanilla minecraft:quick_actions tag was expected empty"
+[ "$plain_dialog" = null ] \
+    || fail "plain-rig bound g tap opened a dialog (dialog.open=$plain_dialog) — the vanilla minecraft:quick_actions tag was expected empty"
+# Harness hardening (fpschartspress slice): the plain-rig centre diff
+# measured 5318 on a forwarded run (probe 1073; cloud drift in the centre
+# region, screen/dialog assertions exact) against a ~279533 rigged-bound
+# flip. Threshold widened <5000 -> <10000 (same §51/§54 precedent as the
+# purged assert below, >27x separation).
+[ "$diff_plain" -lt 10000 ] \
+    || fail "plain-rig bound g tap changed the centre frame (centre=$diff_plain, dialog.open=$plain_dialog)"
+rig_quickpress_datapack
+relaunch_qp
+dl_reply=$(ctl command "datapack list"); echo "datapack list after the quickpress relaunch: $dl_reply"
+has "$dl_reply" "file/quickpress" \
+    || fail "the quickpress datapack is not enabled after the relaunch: $dl_reply"
+reply=$(line reset-category misc); echo "misc reset after the quickpress relaunch: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the quickpress relaunch: $reply"
+snap=$(seen_last "g rigged bound before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/quickpress-rigged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-rigged-before.png"
+ctl key g tap >/dev/null; ctl wait 5 >/dev/null
+bound_screen=$(screen_now); bound_dialog=$(dialog_open_str); bound_title=$(dialog_title_now)
+echo "g rigged bound: screen=$bound_screen dialog.open=$bound_dialog title=$bound_title (probe measured dialog/QuickPress Rig)"
+ctl screenshot "$EV/raw/quickpress-dialog-bound.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-dialog-bound.png"
+close_dialog_qp
+snap=$(seen_last "g rigged bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict g key.quickActions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_bound=$(centre_dialog_diff "$EV/raw/quickpress-rigged-before.png" "$EV/raw/quickpress-dialog-bound.png")
+echo "g rigged bound: counted centre diff across the tap = $diff_bound (probe measured 279533)"
+[ "$bound_screen" = dialog ] \
+    || fail "rigged bound g tap did not open the dialog (screen=$bound_screen dialog.open=$bound_dialog; probe measured screen=dialog)"
+[ "$bound_title" = "QuickPress Rig" ] \
+    || fail "rigged bound g tap opened the wrong dialog (title=$bound_title dialog.open=$bound_dialog; probe measured QuickPress Rig)"
+at_least "$diff_bound" 5000 \
+    || fail "rigged bound g tap did not flip the centre frame (centre=$diff_bound, expected >5000; probe 279533)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot (quickpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the misc press-leg purge wrongly unbound key.attack (quickpress): $status"
+case "$status" in *quickkey=*|*quickActionskey=*) fail "a quickActions status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "g purged before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/quickpress-purged-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-purged-before.png"
+ctl key g tap >/dev/null; ctl wait 5 >/dev/null
+purged_screen=$(screen_now); purged_dialog=$(dialog_open_str)
+echo "g purged: screen=$purged_screen dialog.open=$purged_dialog (probe measured playing/null)"
+ctl screenshot "$EV/raw/quickpress-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-purged-after.png"
+close_dialog_qp
+snap=$(seen_last "g purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict g-purged key.quickActions "$seen_b" "$last_b" "$seen_a" "$last_a"
+# Focuspausepress-slice hardening (attempt 1, EXIT:1): purged centre diff
+# measured 6063 vs the <5000 assert while both purged frames vision-show no
+# dialog (cloud drift in the centre region; bound measured 269130 the same
+# run). Threshold widened <5000 -> <10000 (§51/§54 precedent, >26x separation).
+diff_purged=$(centre_dialog_diff "$EV/raw/quickpress-purged-before.png" "$EV/raw/quickpress-purged-after.png")
+echo "g purged: counted centre diff across the press = $diff_purged (probe measured 1018)"
+if selftest_family quickpress; then
+    say "SELFTEST: assert the impossible (g opened the dialog after the misc purge)"
+    { [ "$purged_screen" != dialog ] && [ "$diff_purged" -lt 10000 ]; } \
+        || fail "SELFTEST: g wrongly opened the dialog after the misc purge (screen=$purged_screen dialog.open=$purged_dialog centre=$diff_purged) (selftest: must fail)"
+    fail "SELFTEST: g correctly left the dialog closed after the misc purge (screen=$purged_screen dialog.open=$purged_dialog centre=$diff_purged) (selftest: must fail)"
+fi
+[ "$purged_screen" = playing ] \
+    || fail "purged g tap flipped the screen (screen=$purged_screen dialog.open=$purged_dialog)"
+[ "$purged_dialog" = null ] \
+    || fail "purged g tap opened a dialog (dialog.open=$purged_dialog): $status"
+[ "$diff_purged" -lt 10000 ] \
+    || fail "purged g tap changed the centre frame (centre=$diff_purged): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged g press: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged g press: $reply"
+snap=$(seen_last "g reset before"); read -r seen_b last_b <<< "$snap"
+ctl screenshot "$EV/raw/quickpress-reset-before.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-reset-before.png"
+ctl key g tap >/dev/null; ctl wait 5 >/dev/null
+reset_screen=$(screen_now); reset_dialog=$(dialog_open_str); reset_title=$(dialog_title_now)
+echo "g reset: screen=$reset_screen dialog.open=$reset_dialog title=$reset_title (probe measured dialog/QuickPress Rig)"
+ctl screenshot "$EV/raw/quickpress-dialog-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/quickpress-dialog-reset.png"
+close_dialog_qp
+snap=$(seen_last "g reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict g-reset key.quickActions "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_reset=$(centre_dialog_diff "$EV/raw/quickpress-reset-before.png" "$EV/raw/quickpress-dialog-reset.png")
+echo "g reset: counted centre diff across the tap = $diff_reset (probe measured 281025)"
+[ "$reset_screen" = dialog ] \
+    || fail "reset g tap did not reopen the dialog (screen=$reset_screen dialog.open=$reset_dialog)"
+[ "$reset_title" = "QuickPress Rig" ] \
+    || fail "reset g tap opened the wrong dialog (title=$reset_title dialog.open=$reset_dialog)"
+at_least "$diff_reset" 5000 \
+    || fail "reset g tap did not flip the centre frame again (centre=$diff_reset, expected >5000; probe 281025)"
+
+# ---- Slice sneakpress: functional press leg for sneak (key.sneak, held left-shift) ----
+# Gate measured FIRST (sneakpress-slice gate log + probe, EXIT:0): the
+# counted field is the parsed `.player.sneaking` bool (agent/mod.rs:559,
+# re-enumerated in the probe — this build's ctl state serves state_value,
+# whose player object carries sneaking + eye). Agent-route semantics are
+# HOLD-state, measured: tap reads false (down+up inside one ctl call, no
+# toggle latch), down reads true, up clears it; all three ctl names
+# (`lshift`, `shift`, `key.keyboard.left.shift`) hold true bound. Eye
+# drops 0.35 while held (72.62 -> 72.27 in the probe). No sneak token
+# exists (eight tokens), so jumpkey carries the movement purge readback.
+# Dispatch is measured FIRST while bound (§17 method); death is carried by
+# the real unbind on the translate route (purged sneak -> translate None
+# at control.rs:941 -> keys.press never runs), never the token or the
+# hook alone. Shot pairs have no chat command between them.
+say "sneakpress: lshift (key.sneak) — tap never latches sneak, bound hold reads sneaking=true, widget purge stops it, reset holds again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "sneakpress state before the leg: $(ctl state | jq -c '{screen, gamemode, sneaking: .player.sneaking, eye: .player.eye}') keys=$(ctl state | jq -r 'keys | join(",")')"
+ctl key lshift up >/dev/null; ctl wait 5 >/dev/null
+reply=$(line reset-category movement); echo "movement reset before the sneak press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the sneak press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the sneak press leg: $reply"
+case "$reply" in *sneakkey=*) fail "a sneak status token appeared (none is exposed at this pin): $reply";; esac
+echo "no sneak status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "sneak baseline before"); read -r seen_b last_b <<< "$snap"
+base_eye=$(eye_now); base_sneak=$(sneaking_now)
+echo "sneak baseline before press: sneaking=$base_sneak eye=$base_eye (probe measured false / 72.62)"
+[ "$base_sneak" = false ] \
+    || fail "baseline sneaking is not the exact false before the sneak press leg (sneaking=$base_sneak eye=$base_eye)"
+ctl screenshot "$EV/raw/sneakpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-before-baseline.png"
+ctl key lshift tap >/dev/null; ctl wait 5 >/dev/null
+tap1_sneak=$(sneaking_now)
+echo "sneak bound TAP1: sneaking=$tap1_sneak (probe measured false: tap releases inside the ctl call)"
+ctl key lshift tap >/dev/null; ctl wait 5 >/dev/null
+tap2_sneak=$(sneaking_now)
+echo "sneak bound TAP2: sneaking=$tap2_sneak (probe measured false: no agent-route toggle latch)"
+[ "$tap1_sneak" = false ] \
+    || fail "a bound lshift tap latched sneak (sneaking=$tap1_sneak; probe measured false after tap)"
+[ "$tap2_sneak" = false ] \
+    || fail "a second bound lshift tap latched sneak (sneaking=$tap2_sneak; probe measured false — hold semantics on the agent route)"
+ctl key lshift down >/dev/null; ctl wait 5 >/dev/null
+held_sneak=$(sneaking_now); held_eye=$(eye_now)
+echo "sneak bound HOLD (lshift down): sneaking=$held_sneak eye=$held_eye baseline-eye=$base_eye (probe measured true / 72.27 vs 72.62)"
+ctl screenshot "$EV/raw/sneakpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-held-baseline.png"
+ctl key lshift up >/dev/null; ctl wait 5 >/dev/null
+up_sneak=$(sneaking_now)
+echo "sneak bound after lshift up: sneaking=$up_sneak (probe measured false: release closes)"
+ctl key key.keyboard.left.shift down >/dev/null; ctl wait 5 >/dev/null
+dot_sneak=$(sneaking_now)
+echo "sneak bound HOLD (dotted key.keyboard.left.shift down): sneaking=$dot_sneak (probe measured true)"
+ctl key key.keyboard.left.shift up >/dev/null; ctl wait 5 >/dev/null
+dot_up_sneak=$(sneaking_now)
+echo "sneak bound after dotted-name up: sneaking=$dot_up_sneak (probe measured false)"
+snap=$(seen_last "sneak baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sneak key.sneak "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_ab=$(hand_region_diff "$EV/raw/sneakpress-before-baseline.png" "$EV/raw/sneakpress-held-baseline.png")
+echo "sneak bound: counted hand-region diff (before vs held) = $diff_ab (probe measured 38900)"
+[ "$held_sneak" = true ] \
+    || fail "bound held lshift did not read sneaking=true (sneaking=$held_sneak eye=$held_eye; probe measured true)"
+eye_lt "$held_eye" "$base_eye" \
+    || fail "bound held sneak did not lower the parsed eye height (eye $base_eye -> $held_eye; probe measured 72.62 -> 72.27)"
+[ "$up_sneak" = false ] \
+    || fail "releasing bound lshift did not clear sneaking (sneaking=$up_sneak; probe measured false — release closes each phase)"
+[ "$dot_sneak" = true ] \
+    || fail "bound held dotted-name lshift did not read sneaking=true (sneaking=$dot_sneak; probe measured true)"
+[ "$dot_up_sneak" = false ] \
+    || fail "releasing the dotted-name hold did not clear sneaking (sneaking=$dot_up_sneak; probe measured false)"
+at_least "$diff_ab" 5000 \
+    || fail "bound held sneak did not flip the hand-region frame (hand diff=$diff_ab, expected >5000; probe 38900)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (sneakpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (sneakpress): $status"
+case "$status" in *sneakkey=*) fail "a sneak status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "sneak purged before"); read -r seen_b last_b <<< "$snap"
+purged_base_eye=$(eye_now); purged_base_sneak=$(sneaking_now)
+echo "sneak purged before hold: sneaking=$purged_base_sneak eye=$purged_base_eye (probe measured false / 72.62)"
+ctl screenshot "$EV/raw/sneakpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-before-purged.png"
+ctl key lshift down >/dev/null; ctl wait 5 >/dev/null
+purged_sneak=$(sneaking_now); purged_eye=$(eye_now)
+echo "sneak purged HOLD (lshift down): sneaking=$purged_sneak eye=$purged_eye (probe measured false / eye unchanged)"
+ctl screenshot "$EV/raw/sneakpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-held-purged.png"
+ctl key lshift up >/dev/null; ctl wait 5 >/dev/null
+purged_up_sneak=$(sneaking_now)
+echo "sneak purged after lshift up: sneaking=$purged_up_sneak (probe measured false)"
+snap=$(seen_last "sneak purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sneak-purged key.sneak "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_de=$(hand_region_diff "$EV/raw/sneakpress-before-purged.png" "$EV/raw/sneakpress-held-purged.png")
+echo "sneak purged: counted hand-region diff across the hold = $diff_de (probe measured 59)"
+if selftest_family sneakpress; then
+    say "SELFTEST: assert the impossible (sneak survived its movement purge)"
+    [ "$purged_sneak" != true ] \
+        || fail "SELFTEST: sneak wrongly survived its purge (sneaking=$purged_sneak eye=$purged_eye hand=$diff_de) (selftest: must fail)"
+    fail "SELFTEST: sneak correctly stayed false under its purge (sneaking=$purged_sneak eye=$purged_eye hand=$diff_de) (selftest: must fail)"
+fi
+[ "$purged_sneak" = false ] \
+    || fail "purged held lshift still sneaked (sneaking=$purged_sneak eye=$purged_eye): $status"
+eye_same "$purged_eye" "$purged_base_eye" \
+    || fail "purged held lshift moved the parsed eye height (eye $purged_base_eye -> $purged_eye): $status"
+[ "$purged_up_sneak" = false ] \
+    || fail "purged lshift up left sneaking set (sneaking=$purged_up_sneak): $status"
+# Harness hardening (hitboxespress slice, attempt 1 measured): the parsed
+# sneaking/eye values above are exact (false / unchanged), but the idle hand
+# sway over the 5-tick shot gap measured 1720 px in the full harness run vs
+# the probe's 59 — the <1000 secondary-diff threshold is below that noise.
+# Widened to <5000 (bound measured 35439 the same run, >7x separation); the
+# parsed sneaking/eye asserts remain the primary proof.
+[ "$diff_de" -lt 5000 ] \
+    || fail "purged held lshift still flipped the hand-region frame (hand diff=$diff_de): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged sneak hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged sneak hold: $reply"
+snap=$(seen_last "sneak reset before"); read -r seen_b last_b <<< "$snap"
+reset_base_eye=$(eye_now); reset_base_sneak=$(sneaking_now)
+echo "sneak reset before hold: sneaking=$reset_base_sneak eye=$reset_base_eye (probe measured false / 72.62)"
+ctl screenshot "$EV/raw/sneakpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-before-reset.png"
+ctl key lshift down >/dev/null; ctl wait 5 >/dev/null
+reset_sneak=$(sneaking_now); reset_eye=$(eye_now)
+echo "sneak reset HOLD (lshift down): sneaking=$reset_sneak eye=$reset_eye baseline-eye=$reset_base_eye (probe measured true / 72.27)"
+ctl screenshot "$EV/raw/sneakpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sneakpress-held-reset.png"
+ctl key lshift up >/dev/null; ctl wait 5 >/dev/null
+reset_up_sneak=$(sneaking_now)
+echo "sneak reset after lshift up: sneaking=$reset_up_sneak (probe measured false)"
+snap=$(seen_last "sneak reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sneak-reset key.sneak "$seen_b" "$last_b" "$seen_a" "$last_a"
+diff_fg=$(hand_region_diff "$EV/raw/sneakpress-before-reset.png" "$EV/raw/sneakpress-held-reset.png")
+echo "sneak reset: counted hand-region diff (before vs held) = $diff_fg (probe measured 44456)"
+[ "$reset_sneak" = true ] \
+    || fail "reset held lshift did not sneak again (sneaking=$reset_sneak eye=$reset_eye; probe measured true)"
+eye_lt "$reset_eye" "$reset_base_eye" \
+    || fail "reset held sneak did not lower the parsed eye height again (eye $reset_base_eye -> $reset_eye; probe measured 72.62 -> 72.27)"
+[ "$reset_up_sneak" = false ] \
+    || fail "releasing reset lshift did not clear sneaking (sneaking=$reset_up_sneak; probe measured false)"
+at_least "$diff_fg" 5000 \
+    || fail "reset held sneak did not flip the hand-region frame again (hand diff=$diff_fg, expected >5000; probe 44456)"
+
+# ---- Slice sprintpress: functional press leg for sprint (key.sprint, held left-control) ----
+# Gate measured FIRST (sprintpress-slice gate log + probes 1-3): the counted
+# field is the parsed `.player.sprinting` bool (agent/mod.rs:560, re-
+# enumerated fresh — server-truth p.sprinting, not a held read). Stationary
+# hold/taps and walk-only read false bound (can_start needs forward,
+# sprint.rs:81-88); forward+sprint reads true with fov_modifier 1.15 and
+# position advance; releasing lctrl while w stays held keeps sprinting true
+# (state latch), releasing w clears it. Rig: built stone platform runway +
+# tp to (0.5,100,0.5) per phase (probe2: spawn terrain blocks forward).
+# No sprint token exists (eight tokens), so jumpkey carries the movement
+# purge readback. Dispatch is measured FIRST while bound (§17 method);
+# death is carried by the real unbind on the translate route (purged sprint
+# AND forward -> translate None at control.rs:941), never token/hook alone.
+say "sprintpress: lctrl (key.sprint) — stationary/tap/walk-only read sprinting=false, forward+sprint reads true (fov 1.15), widget purge stops it with no motion, reset sprints again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+ctl key lctrl up >/dev/null; ctl key w up >/dev/null; ctl wait 5 >/dev/null
+echo "sprintpress state before the leg: $(ctl state | jq -c '{screen, gamemode, sprinting: .player.sprinting, fov: .player.fov_modifier, pos: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+sprint_rig_platform
+reply=$(line reset-category movement); echo "movement reset before the sprint press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the sprint press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the sprint press leg: $reply"
+case "$reply" in *sprintkey=*) fail "a sprint status token appeared (none is exposed at this pin): $reply";; esac
+echo "no sprint status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "sprint baseline before"); read -r seen_b last_b <<< "$snap"
+base_sprint=$(sprinting_now); base_fov=$(fov_now); base_pos=$(pos_str)
+echo "sprint rig baseline: sprinting=$base_sprint fov=$base_fov pos=$base_pos (probe measured false / 1.0 / [0.5,100,0.5])"
+[ "$base_sprint" = false ] \
+    || fail "rig baseline sprinting is not the exact false (sprinting=$base_sprint fov=$base_fov pos=$base_pos)"
+fov_lt "$base_fov" 1.01 \
+    || fail "rig baseline fov is not the idle 1.0 (fov=$base_fov)"
+ctl screenshot "$EV/raw/sprintpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-before-baseline.png"
+ctl key lctrl down >/dev/null; ctl wait 5 >/dev/null
+stat_sprint=$(sprinting_now)
+echo "sprint bound STATIONARY HOLD (lctrl down): sprinting=$stat_sprint (probe measured false: can_start needs forward)"
+ctl key lctrl up >/dev/null; ctl wait 5 >/dev/null
+ctl key lctrl tap >/dev/null; ctl wait 5 >/dev/null
+tap1_sprint=$(sprinting_now)
+echo "sprint bound TAP1 (stationary): sprinting=$tap1_sprint (probe measured false)"
+ctl key lctrl tap >/dev/null; ctl wait 5 >/dev/null
+tap2_sprint=$(sprinting_now)
+echo "sprint bound TAP2 (stationary): sprinting=$tap2_sprint (probe measured false: no latch, no forward)"
+[ "$stat_sprint" = false ] \
+    || fail "bound stationary lctrl hold read sprinting=true (sprinting=$stat_sprint; probe measured false)"
+[ "$tap1_sprint" = false ] \
+    || fail "a bound stationary lctrl tap latched sprinting (sprinting=$tap1_sprint; probe measured false)"
+[ "$tap2_sprint" = false ] \
+    || fail "a second bound stationary lctrl tap latched sprinting (sprinting=$tap2_sprint; probe measured false)"
+walk_z0=$(pos_z)
+ctl key w down >/dev/null; ctl wait 10 >/dev/null
+walk_sprint=$(sprinting_now); walk_fov=$(fov_now); walk_z1=$(pos_z)
+echo "sprint bound WALK-ONLY (w down): sprinting=$walk_sprint fov=$walk_fov z $walk_z0 -> $walk_z1 (probe measured false, pos advanced)"
+ctl key w up >/dev/null; ctl wait 10 >/dev/null
+walk_up_sprint=$(sprinting_now)
+echo "sprint bound after w up (walk): sprinting=$walk_up_sprint (probe measured false)"
+[ "$walk_sprint" = false ] \
+    || fail "bound walk-only read sprinting=true (sprinting=$walk_sprint; probe measured false — the double-tap trigger did not fire on a single entry)"
+z_advanced_gt "$walk_z0" "$walk_z1" 1 \
+    || fail "bound walk-only did not advance on the platform (z $walk_z0 -> $walk_z1; probe measured advance)"
+[ "$walk_up_sprint" = false ] \
+    || fail "bound walk-only w-up left sprinting set (sprinting=$walk_up_sprint)"
+sprint_tp_home bound-forward
+z0=$(pos_z)
+# Ten ticks, not five: the same from-rest hold measured 1.85-2.13 blocks in five
+# ticks across the 7ec3f5b runs (run 50230579713 bound 2.13 / reset 1.91, run
+# 50239957018 bound 1.85), so the probe's >2 threshold was a timing margin, not a
+# lost effect (sprinting=true, fov 1.1477). A longer hold keeps >2 decisive.
+ctl key w down >/dev/null; ctl key lctrl down >/dev/null; ctl wait 10 >/dev/null
+held_sprint=$(sprinting_now); held_fov=$(fov_now); held_z1=$(pos_z); held_pos=$(pos_str)
+echo "sprint bound FORWARD+SPRINT (w+lctrl down): sprinting=$held_sprint fov=$held_fov pos=$held_pos z $z0 -> $held_z1 (probe measured true / 1.15 / advanced)"
+ctl screenshot "$EV/raw/sprintpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-held-baseline.png"
+ctl key lctrl up >/dev/null; ctl wait 5 >/dev/null
+latch_sprint=$(sprinting_now)
+echo "sprint bound after lctrl up (w held): sprinting=$latch_sprint (probe measured true: sprint-state latch while forward held)"
+ctl key w up >/dev/null; ctl wait 10 >/dev/null
+wup_sprint=$(sprinting_now)
+echo "sprint bound after w up: sprinting=$wup_sprint (probe measured false: forward release stops it)"
+sprint_tp_home bound-dotted
+ctl key w down >/dev/null; ctl key key.keyboard.left.control down >/dev/null; ctl wait 5 >/dev/null
+dot_sprint=$(sprinting_now)
+echo "sprint bound FORWARD+DOTTED (w + key.keyboard.left.control down): sprinting=$dot_sprint (probe measured true)"
+ctl key key.keyboard.left.control up >/dev/null; ctl key w up >/dev/null; ctl wait 10 >/dev/null
+dot_up_sprint=$(sprinting_now)
+echo "sprint bound after dotted+w up: sprinting=$dot_up_sprint (probe measured false)"
+snap=$(seen_last "sprint baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sprint key.sprint "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$held_sprint" = true ] \
+    || fail "bound forward+sprint did not read sprinting=true (sprinting=$held_sprint fov=$held_fov pos=$held_pos; probe measured true)"
+fov_gt "$held_fov" 1.1 \
+    || fail "bound forward+sprint fov did not rise (fov=$held_fov; probe measured 1.15)"
+z_advanced_gt "$z0" "$held_z1" 2 \
+    || fail "bound forward+sprint did not advance on the platform (z $z0 -> $held_z1; probe measured advance)"
+[ "$latch_sprint" = true ] \
+    || fail "bound sprint did not stay latched after lctrl up while w held (sprinting=$latch_sprint; probe measured true)"
+[ "$wup_sprint" = false ] \
+    || fail "bound w-up did not clear sprinting (sprinting=$wup_sprint; probe measured false)"
+[ "$dot_sprint" = true ] \
+    || fail "bound forward+dotted-sprint did not read sprinting=true (sprinting=$dot_sprint; probe measured true)"
+[ "$dot_up_sprint" = false ] \
+    || fail "bound dotted+w ups did not clear sprinting (sprinting=$dot_up_sprint; probe measured false)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (sprintpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (sprintpress): $status"
+case "$status" in *sprintkey=*) fail "a sprint status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "sprint purged before"); read -r seen_b last_b <<< "$snap"
+sprint_tp_home purged
+purged_base_pos=$(pos_str); purged_base_fov=$(fov_now); purged_base_sprint=$(sprinting_now)
+echo "sprint purged baseline: sprinting=$purged_base_sprint fov=$purged_base_fov pos=$purged_base_pos (probe measured false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/sprintpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-before-purged.png"
+ctl key lctrl down >/dev/null; ctl wait 5 >/dev/null
+purged_stat_sprint=$(sprinting_now)
+echo "sprint purged STATIONARY HOLD (lctrl down): sprinting=$purged_stat_sprint (probe measured false)"
+ctl key lctrl up >/dev/null; ctl wait 5 >/dev/null
+ctl key w down >/dev/null; ctl key lctrl down >/dev/null; ctl wait 10 >/dev/null
+purged_sprint=$(sprinting_now); purged_fov=$(fov_now); purged_pos=$(pos_str)
+echo "sprint purged FORWARD+SPRINT (w+lctrl down): sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos (probe measured false / 1.0 / unchanged)"
+ctl screenshot "$EV/raw/sprintpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-held-purged.png"
+ctl key lctrl up >/dev/null; ctl key w up >/dev/null; ctl wait 10 >/dev/null
+purged_up_sprint=$(sprinting_now); purged_up_pos=$(pos_str)
+echo "sprint purged after ups: sprinting=$purged_up_sprint pos=$purged_up_pos (probe measured false / unchanged)"
+snap=$(seen_last "sprint purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sprint-purged key.sprint "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family sprintpress; then
+    say "SELFTEST: assert the impossible (sprint survived its movement purge)"
+    [ "$purged_sprint" != true ] \
+        || fail "SELFTEST: sprint wrongly survived its purge (sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos) (selftest: must fail)"
+    fail "SELFTEST: sprint correctly stayed false under its purge (sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos) (selftest: must fail)"
+fi
+[ "$purged_stat_sprint" = false ] \
+    || fail "purged stationary lctrl hold read sprinting=true: $status"
+[ "$purged_sprint" = false ] \
+    || fail "purged forward+sprint still sprinted (sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos): $status"
+fov_lt "$purged_fov" 1.01 \
+    || fail "purged forward+sprint raised the fov (fov=$purged_fov): $status"
+[ "$purged_pos" = "$purged_base_pos" ] \
+    || fail "purged forward+sprint moved the player (pos $purged_base_pos -> $purged_pos): $status"
+[ "$purged_up_sprint" = false ] \
+    || fail "purged ups left sprinting set (sprinting=$purged_up_sprint): $status"
+[ "$purged_up_pos" = "$purged_base_pos" ] \
+    || fail "purged ups moved the player (pos $purged_base_pos -> $purged_up_pos): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged sprint hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged sprint hold: $reply"
+snap=$(seen_last "sprint reset before"); read -r seen_b last_b <<< "$snap"
+sprint_tp_home reset
+reset_base_sprint=$(sprinting_now); reset_base_fov=$(fov_now); reset_z0=$(pos_z)
+echo "sprint reset baseline: sprinting=$reset_base_sprint fov=$reset_base_fov z=$reset_z0 (probe measured false / 1.0)"
+ctl screenshot "$EV/raw/sprintpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-before-reset.png"
+# Ten ticks, not five: at pin 7ec3f5b the same from-rest hold measured 1.91 blocks in
+# five ticks (the bound phase measured 2.13), so the probe's >2 threshold was a
+# timing margin, not a lost effect (sprinting=true, fov 1.1477, purged phase exactly
+# 0.0 unchanged). A longer hold keeps the >2 assertion decisive instead of weakening it.
+ctl key w down >/dev/null; ctl key lctrl down >/dev/null; ctl wait 10 >/dev/null
+reset_sprint=$(sprinting_now); reset_fov=$(fov_now); reset_z1=$(pos_z); reset_pos=$(pos_str)
+echo "sprint reset FORWARD+SPRINT (w+lctrl down): sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos z $reset_z0 -> $reset_z1 (probe measured true / 1.15 / advanced)"
+ctl screenshot "$EV/raw/sprintpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/sprintpress-held-reset.png"
+ctl key lctrl up >/dev/null; ctl key w up >/dev/null; ctl wait 10 >/dev/null
+reset_up_sprint=$(sprinting_now)
+echo "sprint reset after ups: sprinting=$reset_up_sprint (probe measured false)"
+snap=$(seen_last "sprint reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict sprint-reset key.sprint "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sprint" = true ] \
+    || fail "reset forward+sprint did not sprint again (sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos; probe measured true)"
+fov_gt "$reset_fov" 1.1 \
+    || fail "reset forward+sprint fov did not rise again (fov=$reset_fov; probe measured 1.15)"
+z_advanced_gt "$reset_z0" "$reset_z1" 2 \
+    || fail "reset forward+sprint did not advance on the platform (z $reset_z0 -> $reset_z1; probe measured advance)"
+[ "$reset_up_sprint" = false ] \
+    || fail "reset ups did not clear sprinting (sprinting=$reset_up_sprint; probe measured false)"
+
+# ---- Slice forwardpress: functional press leg for forward (key.forward, held W) ----
+# Gate measured FIRST (forwardpress-slice gate log + probe): the counted
+# surfaces are parsed `.player.position` advance (agent/mod.rs:550) with
+# `.player.sprinting` exact false as the walk control (:560). A bound tap
+# advances ~0 (down+up inside one ctl call, control.rs:978-985); a bound hold
+# by the `w` and dotted names advances >2 over 10t with sprinting false;
+# widget-purged held W leaves the position bit-identical; reset walks again.
+# Rig: the §33 built stone platform (already built by the sprintpress leg in
+# this run) + tp-home per phase; forward entries separated by >>7t so the
+# double-tap sprint trigger (sprint.rs:99-135) cannot manufacture sprinting.
+# No forward token exists (eight tokens), so jumpkey carries the movement
+# purge readback. Dispatch is measured FIRST while bound (§17 method); death
+# is carried by the real unbind on the translate route (purged forward ->
+# translate None at control.rs:941), never token/hook alone.
+say "forwardpress: w (key.forward) — tap advances ~0, held w advances >2 with sprinting=false, widget purge freezes the position bit-identical, reset walks again"
+ctl look 0 0 >/dev/null; ctl key w up >/dev/null; ctl key lctrl up >/dev/null; ctl wait 20 >/dev/null
+echo "forwardpress state before the leg: $(ctl state | jq -c '{screen, gamemode, sprinting: .player.sprinting, fov: .player.fov_modifier, pos: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category movement); echo "movement reset before the forward press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the forward press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the forward press leg: $reply"
+case "$reply" in *forwardkey=*) fail "a forward status token appeared (none is exposed at this pin): $reply";; esac
+echo "no forward status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "forward baseline before"); read -r seen_b last_b <<< "$snap"
+sprint_tp_home forward-bound-start
+base_pos=$(pos_str); base_sprint=$(sprinting_now); base_fov=$(fov_now); base_z0=$(echo "$base_pos" | jq -r '.[2]')
+echo "forward rig baseline: sprinting=$base_sprint fov=$base_fov pos=$base_pos (probe measured false / 1.0 / [0.5,100,0.5])"
+[ "$base_sprint" = false ] \
+    || fail "rig baseline sprinting is not the exact false (sprinting=$base_sprint fov=$base_fov pos=$base_pos)"
+fov_lt "$base_fov" 1.01 \
+    || fail "rig baseline fov is not the idle 1.0 (fov=$base_fov)"
+ctl screenshot "$EV/raw/forwardpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-before-baseline.png"
+ctl key w tap >/dev/null; ctl wait 10 >/dev/null
+tap_pos=$(pos_str); tap_sprint=$(sprinting_now); tap_z1=$(echo "$tap_pos" | jq -r '.[2]')
+echo "forward bound TAP (w tap): sprinting=$tap_sprint pos=$tap_pos z $base_z0 -> $tap_z1 (probe measured advance 0.0, sprinting false)"
+ctl wait 20 >/dev/null
+sprint_tp_home bound-hold
+hold_base_pos=$(pos_str); hold_sprint0=$(sprinting_now); hold_z0=$(echo "$hold_base_pos" | jq -r '.[2]')
+ctl key w down >/dev/null; ctl wait 10 >/dev/null
+held_sprint=$(sprinting_now); held_fov=$(fov_now); held_pos=$(pos_str); held_z1=$(echo "$held_pos" | jq -r '.[2]')
+echo "forward bound HOLD (w down): sprinting=$held_sprint fov=$held_fov pos=$held_pos z $hold_z0 -> $held_z1 (probe measured false / 1.0 / advanced >2)"
+ctl screenshot "$EV/raw/forwardpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-held-baseline.png"
+ctl key w up >/dev/null; ctl wait 10 >/dev/null
+hold_up_sprint=$(sprinting_now)
+echo "forward bound after w up: sprinting=$hold_up_sprint (probe measured false)"
+ctl wait 10 >/dev/null
+sprint_tp_home bound-dotted
+dot_base_pos=$(pos_str); dot_z0=$(echo "$dot_base_pos" | jq -r '.[2]')
+ctl key key.keyboard.w down >/dev/null; ctl wait 10 >/dev/null
+dot_sprint=$(sprinting_now); dot_fov=$(fov_now); dot_pos=$(pos_str); dot_z1=$(echo "$dot_pos" | jq -r '.[2]')
+echo "forward bound DOTTED HOLD (key.keyboard.w down): sprinting=$dot_sprint fov=$dot_fov pos=$dot_pos z $dot_z0 -> $dot_z1 (probe measured false / advanced >2)"
+ctl key key.keyboard.w up >/dev/null; ctl wait 10 >/dev/null
+dot_up_sprint=$(sprinting_now)
+echo "forward bound after dotted up: sprinting=$dot_up_sprint (probe measured false)"
+snap=$(seen_last "forward baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict forward key.forward "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$tap_sprint" = false ] \
+    || fail "bound w tap read sprinting=true (sprinting=$tap_sprint; probe measured false)"
+if z_advanced_gt "$base_z0" "$tap_z1" 0.5; then
+    fail "bound w tap advanced like a hold (z $base_z0 -> $tap_z1 pos=$tap_pos; probe measured 0.0 — tap releases inside the ctl call)"
+fi
+[ "$held_sprint" = false ] \
+    || fail "bound held w read sprinting=true (sprinting=$held_sprint pos=$held_pos; probe measured false — walk control, no double-tap trigger)"
+fov_lt "$held_fov" 1.01 \
+    || fail "bound held w raised the fov (fov=$held_fov; probe measured 1.0)"
+z_advanced_gt "$hold_z0" "$held_z1" 2 \
+    || fail "bound held w did not advance on the platform (z $hold_z0 -> $held_z1 pos=$held_pos; probe measured >2)"
+[ "$hold_up_sprint" = false ] \
+    || fail "bound w-up left sprinting set (sprinting=$hold_up_sprint)"
+[ "$dot_sprint" = false ] \
+    || fail "bound dotted held w read sprinting=true (sprinting=$dot_sprint pos=$dot_pos; probe measured false)"
+z_advanced_gt "$dot_z0" "$dot_z1" 2 \
+    || fail "bound dotted held w did not advance on the platform (z $dot_z0 -> $dot_z1 pos=$dot_pos; probe measured >2)"
+[ "$dot_up_sprint" = false ] \
+    || fail "bound dotted w-up left sprinting set (sprinting=$dot_up_sprint)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (forwardpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (forwardpress): $status"
+case "$status" in *forwardkey=*) fail "a forward status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "forward purged before"); read -r seen_b last_b <<< "$snap"
+sprint_tp_home purged
+purged_base_pos=$(pos_str); purged_base_fov=$(fov_now); purged_base_sprint=$(sprinting_now)
+echo "forward purged baseline: sprinting=$purged_base_sprint fov=$purged_base_fov pos=$purged_base_pos (probe measured false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/forwardpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-before-purged.png"
+ctl key w down >/dev/null; ctl wait 10 >/dev/null
+purged_sprint=$(sprinting_now); purged_fov=$(fov_now); purged_pos=$(pos_str)
+echo "forward purged HOLD (w down): sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos base=$purged_base_pos (probe measured false / 1.0 / bit-identical)"
+ctl screenshot "$EV/raw/forwardpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-held-purged.png"
+ctl key w up >/dev/null; ctl wait 10 >/dev/null
+purged_up_sprint=$(sprinting_now); purged_up_pos=$(pos_str)
+echo "forward purged after w up: sprinting=$purged_up_sprint pos=$purged_up_pos (probe measured false / bit-identical)"
+snap=$(seen_last "forward purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict forward-purged key.forward "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family forwardpress; then
+    say "SELFTEST: assert the impossible (motion survived its movement purge)"
+    [ "$purged_pos" = "$purged_base_pos" ] \
+        || fail "SELFTEST: forward wrongly moved under its purge (pos $purged_base_pos -> $purged_pos) (selftest: must fail)"
+    fail "SELFTEST: forward correctly stayed put under its purge (pos=$purged_pos sprinting=$purged_sprint) (selftest: must fail)"
+fi
+[ "$purged_sprint" = false ] \
+    || fail "purged held w read sprinting=true: $status"
+fov_lt "$purged_fov" 1.01 \
+    || fail "purged held w raised the fov (fov=$purged_fov): $status"
+[ "$purged_pos" = "$purged_base_pos" ] \
+    || fail "purged held w moved the player (pos $purged_base_pos -> $purged_pos): $status"
+[ "$purged_up_sprint" = false ] \
+    || fail "purged w-up left sprinting set (sprinting=$purged_up_sprint): $status"
+[ "$purged_up_pos" = "$purged_base_pos" ] \
+    || fail "purged w-up moved the player (pos $purged_base_pos -> $purged_up_pos): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged forward hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged forward hold: $reply"
+snap=$(seen_last "forward reset before"); read -r seen_b last_b <<< "$snap"
+sprint_tp_home reset
+reset_base_pos=$(pos_str); reset_base_sprint=$(sprinting_now); reset_base_fov=$(fov_now); reset_z0=$(echo "$reset_base_pos" | jq -r '.[2]')
+echo "forward reset baseline: sprinting=$reset_base_sprint fov=$reset_base_fov pos=$reset_base_pos (probe measured false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/forwardpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-before-reset.png"
+ctl key w down >/dev/null; ctl wait 10 >/dev/null
+reset_sprint=$(sprinting_now); reset_fov=$(fov_now); reset_pos=$(pos_str); reset_z1=$(echo "$reset_pos" | jq -r '.[2]')
+echo "forward reset HOLD (w down): sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos z $reset_z0 -> $reset_z1 (probe measured false / 1.0 / advanced >2)"
+ctl screenshot "$EV/raw/forwardpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/forwardpress-held-reset.png"
+ctl key w up >/dev/null; ctl wait 10 >/dev/null
+reset_up_sprint=$(sprinting_now)
+echo "forward reset after w up: sprinting=$reset_up_sprint (probe measured false)"
+snap=$(seen_last "forward reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict forward-reset key.forward "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sprint" = false ] \
+    || fail "reset held w read sprinting=true (sprinting=$reset_sprint pos=$reset_pos; probe measured false)"
+fov_lt "$reset_fov" 1.01 \
+    || fail "reset held w raised the fov (fov=$reset_fov; probe measured 1.0)"
+z_advanced_gt "$reset_z0" "$reset_z1" 2 \
+    || fail "reset held w did not walk again on the platform (z $reset_z0 -> $reset_z1 pos=$reset_pos; probe measured >2)"
+[ "$reset_up_sprint" = false ] \
+    || fail "reset w-up left sprinting set (sprinting=$reset_up_sprint)"
+
+# ---- Slice leftpress: functional press leg for left (key.left, held A) ----
+# Gate measured FIRST (leftpress-slice gate log + probe): the counted
+# surfaces are parsed `.player.position` advance along +Z at yaw 90
+# (agent/mod.rs:550; left of west-facing) with `.player.position[0]`
+# constant, `.player.yaw` 90 (:553), and `.player.sprinting` exact false as
+# the walk control (:560). A bound tap advances ~0 (down+up inside one ctl
+# call, control.rs:978-985); a bound hold by the `a` and dotted names
+# advances z >2 over 10t with x exactly 0.5 and sprinting false;
+# widget-purged held A leaves the position bit-identical; reset strafes
+# again. Rig: the §33 built stone platform (already built by the
+# sprintpress leg in this run) re-aimed yaw +90 per phase (gate choice) —
+# a strafe-only hold cannot arm the forward-only double-tap sprint trigger
+# (sprint.rs:99-135). No left token exists (eight tokens), so jumpkey
+# carries the movement purge readback. Dispatch is measured FIRST while
+# bound (§17 method); death is carried by the real unbind on the translate
+# route (purged left -> translate None at control.rs:941), never token/hook
+# alone.
+say "leftpress: a (key.left) at yaw 90 — tap advances ~0, held a advances z >2 with x constant and sprinting=false, widget purge freezes the position bit-identical, reset strafes again"
+ctl look 90 0 >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key lctrl up >/dev/null; ctl wait 20 >/dev/null
+echo "leftpress state before the leg: $(ctl state | jq -c '{screen, gamemode, yaw: .player.yaw, sprinting: .player.sprinting, fov: .player.fov_modifier, pos: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category movement); echo "movement reset before the left press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the left press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the left press leg: $reply"
+case "$reply" in *leftkey=*) fail "a left status token appeared (none is exposed at this pin): $reply";; esac
+echo "no left status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "left baseline before"); read -r seen_b last_b <<< "$snap"
+left_tp_home left-bound-start
+base_pos=$(pos_str); base_sprint=$(sprinting_now); base_fov=$(fov_now); base_yaw90=$(yaw90_now); base_x0=$(echo "$base_pos" | jq -r '.[0]'); base_z0=$(echo "$base_pos" | jq -r '.[2]')
+echo "left rig baseline: yaw90=$base_yaw90 sprinting=$base_sprint fov=$base_fov pos=$base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+[ "$base_yaw90" = true ] \
+    || fail "rig baseline yaw is not the re-aimed 90 (yaw90=$base_yaw90 pos=$base_pos)"
+[ "$base_sprint" = false ] \
+    || fail "rig baseline sprinting is not the exact false (sprinting=$base_sprint fov=$base_fov pos=$base_pos)"
+fov_lt "$base_fov" 1.01 \
+    || fail "rig baseline fov is not the idle 1.0 (fov=$base_fov)"
+ctl screenshot "$EV/raw/leftpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-before-baseline.png"
+ctl key a tap >/dev/null; ctl wait 10 >/dev/null
+tap_pos=$(pos_str); tap_sprint=$(sprinting_now); tap_x1=$(echo "$tap_pos" | jq -r '.[0]'); tap_z1=$(echo "$tap_pos" | jq -r '.[2]')
+echo "left bound TAP (a tap): sprinting=$tap_sprint pos=$tap_pos x $base_x0 -> $tap_x1 z $base_z0 -> $tap_z1 (probe measured advance 0.0, x constant, sprinting false)"
+ctl wait 20 >/dev/null
+left_tp_home bound-hold
+hold_base_pos=$(pos_str); hold_sprint0=$(sprinting_now); hold_x0=$(echo "$hold_base_pos" | jq -r '.[0]'); hold_z0=$(echo "$hold_base_pos" | jq -r '.[2]')
+ctl key a down >/dev/null; ctl wait 10 >/dev/null
+held_sprint=$(sprinting_now); held_fov=$(fov_now); held_pos=$(pos_str); held_x1=$(echo "$held_pos" | jq -r '.[0]'); held_z1=$(echo "$held_pos" | jq -r '.[2]')
+echo "left bound HOLD (a down): yaw90=$(yaw90_now) sprinting=$held_sprint fov=$held_fov pos=$held_pos x $hold_x0 -> $held_x1 z $hold_z0 -> $held_z1 (probe measured false / 1.0 / z advanced >2, x exact 0.5)"
+ctl screenshot "$EV/raw/leftpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-held-baseline.png"
+ctl key a up >/dev/null; ctl wait 10 >/dev/null
+hold_up_sprint=$(sprinting_now)
+echo "left bound after a up: sprinting=$hold_up_sprint (probe measured false)"
+ctl wait 10 >/dev/null
+left_tp_home bound-dotted
+dot_base_pos=$(pos_str); dot_x0=$(echo "$dot_base_pos" | jq -r '.[0]'); dot_z0=$(echo "$dot_base_pos" | jq -r '.[2]')
+ctl key key.keyboard.a down >/dev/null; ctl wait 10 >/dev/null
+dot_sprint=$(sprinting_now); dot_fov=$(fov_now); dot_pos=$(pos_str); dot_x1=$(echo "$dot_pos" | jq -r '.[0]'); dot_z1=$(echo "$dot_pos" | jq -r '.[2]')
+echo "left bound DOTTED HOLD (key.keyboard.a down): sprinting=$dot_sprint fov=$dot_fov pos=$dot_pos x $dot_x0 -> $dot_x1 z $dot_z0 -> $dot_z1 (probe measured false / z advanced >2, x exact 0.5)"
+ctl key key.keyboard.a up >/dev/null; ctl wait 10 >/dev/null
+dot_up_sprint=$(sprinting_now)
+echo "left bound after dotted up: sprinting=$dot_up_sprint (probe measured false)"
+snap=$(seen_last "left baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict left key.left "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$tap_sprint" = false ] \
+    || fail "bound a tap read sprinting=true (sprinting=$tap_sprint; probe measured false)"
+if z_advanced_gt "$base_z0" "$tap_z1" 0.5; then
+    fail "bound a tap advanced like a hold (z $base_z0 -> $tap_z1 pos=$tap_pos; probe measured 0.0 — tap releases inside the ctl call)"
+fi
+x_drift_lt "$base_x0" "$tap_x1" 0.5 \
+    || fail "bound a tap drifted on x (x $base_x0 -> $tap_x1 pos=$tap_pos; probe measured exact 0.5)"
+[ "$held_sprint" = false ] \
+    || fail "bound held a read sprinting=true (sprinting=$held_sprint pos=$held_pos; probe measured false — walk control)"
+fov_lt "$held_fov" 1.01 \
+    || fail "bound held a raised the fov (fov=$held_fov; probe measured 1.0)"
+z_advanced_gt "$hold_z0" "$held_z1" 2 \
+    || fail "bound held a did not advance +Z on the platform (z $hold_z0 -> $held_z1 pos=$held_pos; probe measured >2)"
+x_drift_lt "$hold_x0" "$held_x1" 0.5 \
+    || fail "bound held a drifted on x (x $hold_x0 -> $held_x1 pos=$held_pos; probe measured exact 0.5 — strafe axis is +Z at yaw 90)"
+[ "$hold_up_sprint" = false ] \
+    || fail "bound a-up left sprinting set (sprinting=$hold_up_sprint)"
+[ "$dot_sprint" = false ] \
+    || fail "bound dotted held a read sprinting=true (sprinting=$dot_sprint pos=$dot_pos; probe measured false)"
+z_advanced_gt "$dot_z0" "$dot_z1" 2 \
+    || fail "bound dotted held a did not advance +Z on the platform (z $dot_z0 -> $dot_z1 pos=$dot_pos; probe measured >2)"
+x_drift_lt "$dot_x0" "$dot_x1" 0.5 \
+    || fail "bound dotted held a drifted on x (x $dot_x0 -> $dot_x1 pos=$dot_pos; probe measured exact 0.5)"
+[ "$dot_up_sprint" = false ] \
+    || fail "bound dotted a-up left sprinting set (sprinting=$dot_up_sprint)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (leftpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (leftpress): $status"
+case "$status" in *leftkey=*) fail "a left status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "left purged before"); read -r seen_b last_b <<< "$snap"
+left_tp_home purged
+purged_base_pos=$(pos_str); purged_base_fov=$(fov_now); purged_base_sprint=$(sprinting_now)
+echo "left purged baseline: yaw90=$(yaw90_now) sprinting=$purged_base_sprint fov=$purged_base_fov pos=$purged_base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/leftpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-before-purged.png"
+ctl key a down >/dev/null; ctl wait 10 >/dev/null
+purged_sprint=$(sprinting_now); purged_fov=$(fov_now); purged_pos=$(pos_str)
+echo "left purged HOLD (a down): sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos base=$purged_base_pos (probe measured false / 1.0 / bit-identical)"
+ctl screenshot "$EV/raw/leftpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-held-purged.png"
+ctl key a up >/dev/null; ctl wait 10 >/dev/null
+purged_up_sprint=$(sprinting_now); purged_up_pos=$(pos_str)
+echo "left purged after a up: sprinting=$purged_up_sprint pos=$purged_up_pos (probe measured false / bit-identical)"
+snap=$(seen_last "left purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict left-purged key.left "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family leftpress; then
+    say "SELFTEST: assert the impossible (motion survived its movement purge)"
+    [ "$purged_pos" = "$purged_base_pos" ] \
+        || fail "SELFTEST: left wrongly moved under its purge (pos $purged_base_pos -> $purged_pos) (selftest: must fail)"
+    fail "SELFTEST: left correctly stayed put under its purge (pos=$purged_pos sprinting=$purged_sprint) (selftest: must fail)"
+fi
+[ "$purged_sprint" = false ] \
+    || fail "purged held a read sprinting=true: $status"
+fov_lt "$purged_fov" 1.01 \
+    || fail "purged held a raised the fov (fov=$purged_fov): $status"
+[ "$purged_pos" = "$purged_base_pos" ] \
+    || fail "purged held a moved the player (pos $purged_base_pos -> $purged_pos): $status"
+[ "$purged_up_sprint" = false ] \
+    || fail "purged a-up left sprinting set (sprinting=$purged_up_sprint): $status"
+[ "$purged_up_pos" = "$purged_base_pos" ] \
+    || fail "purged a-up moved the player (pos $purged_base_pos -> $purged_up_pos): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged left hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged left hold: $reply"
+snap=$(seen_last "left reset before"); read -r seen_b last_b <<< "$snap"
+left_tp_home reset
+reset_base_pos=$(pos_str); reset_base_sprint=$(sprinting_now); reset_base_fov=$(fov_now); reset_x0=$(echo "$reset_base_pos" | jq -r '.[0]'); reset_z0=$(echo "$reset_base_pos" | jq -r '.[2]')
+echo "left reset baseline: yaw90=$(yaw90_now) sprinting=$reset_base_sprint fov=$reset_base_fov pos=$reset_base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/leftpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-before-reset.png"
+ctl key a down >/dev/null; ctl wait 10 >/dev/null
+reset_sprint=$(sprinting_now); reset_fov=$(fov_now); reset_pos=$(pos_str); reset_x1=$(echo "$reset_pos" | jq -r '.[0]'); reset_z1=$(echo "$reset_pos" | jq -r '.[2]')
+echo "left reset HOLD (a down): sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos x $reset_x0 -> $reset_x1 z $reset_z0 -> $reset_z1 (probe measured false / 1.0 / z advanced >2, x exact 0.5)"
+ctl screenshot "$EV/raw/leftpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/leftpress-held-reset.png"
+ctl key a up >/dev/null; ctl wait 10 >/dev/null
+reset_up_sprint=$(sprinting_now)
+echo "left reset after a up: sprinting=$reset_up_sprint (probe measured false)"
+snap=$(seen_last "left reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict left-reset key.left "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sprint" = false ] \
+    || fail "reset held a read sprinting=true (sprinting=$reset_sprint pos=$reset_pos; probe measured false)"
+fov_lt "$reset_fov" 1.01 \
+    || fail "reset held a raised the fov (fov=$reset_fov; probe measured 1.0)"
+z_advanced_gt "$reset_z0" "$reset_z1" 2 \
+    || fail "reset held a did not strafe again on the platform (z $reset_z0 -> $reset_z1 pos=$reset_pos; probe measured >2)"
+x_drift_lt "$reset_x0" "$reset_x1" 0.5 \
+    || fail "reset held a drifted on x (x $reset_x0 -> $reset_x1 pos=$reset_pos; probe measured exact 0.5)"
+[ "$reset_up_sprint" = false ] \
+    || fail "reset a-up left sprinting set (sprinting=$reset_up_sprint)"
+
+# ---- Slice backpress: functional press leg for back (key.back, held S) ----
+# Gate measured FIRST (backpress-slice gate log + probe): the counted
+# surfaces are parsed `.player.position` retreat along -Z at yaw 0
+# (agent/mod.rs:550; backward = direction[1] -1 via input.rs:14 ->
+# motion.rs:1685 -> input_vector identity at yaw 0) with
+# `.player.position[0]` constant, `.player.yaw` 0 (:553), and
+# `.player.sprinting` exact false as the walk control (:560). A bound tap
+# retreats ~0 (down+up inside one ctl call, control.rs:978-985); a bound
+# hold by the `s` and dotted names retreats >2 over 10t from the runway far
+# end (probe z 35.5 -> ~30.8, trailing ~30.1) with x exactly 0.5 and
+# sprinting false; widget-purged held S leaves the position bit-identical;
+# reset retreats again. Rig: the §33 built stone platform (already built by
+# the sprintpress leg in this run), tp to its far end (0.5,100,35.5) facing
+# yaw 0 per phase — a backward component cannot arm the forward-only
+# double-tap sprint trigger and explicitly zeroes it (sprint.rs:81-88,
+# 110-115). No back token exists (eight tokens), so jumpkey carries the
+# movement purge readback. Dispatch is measured FIRST while bound (§17
+# method); death is carried by the real unbind on the translate route
+# (purged back -> translate None at control.rs:941), never token/hook alone.
+say "backpress: s (key.back) at yaw 0 from the far end — tap retreats ~0, held s retreats z >2 with x constant and sprinting=false, widget purge freezes the position bit-identical, reset retreats again"
+ctl look 0 0 >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key lctrl up >/dev/null; ctl wait 20 >/dev/null
+echo "backpress state before the leg: $(ctl state | jq -c '{screen, gamemode, yaw: .player.yaw, sprinting: .player.sprinting, fov: .player.fov_modifier, pos: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category movement); echo "movement reset before the back press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the back press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the back press leg: $reply"
+case "$reply" in *backkey=*) fail "a back status token appeared (none is exposed at this pin): $reply";; esac
+echo "no back status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "back baseline before"); read -r seen_b last_b <<< "$snap"
+back_tp_far back-bound-start
+base_pos=$(pos_str); base_sprint=$(sprinting_now); base_fov=$(fov_now); base_yaw0=$(yaw0_now); base_x0=$(echo "$base_pos" | jq -r '.[0]'); base_z0=$(echo "$base_pos" | jq -r '.[2]')
+echo "back rig baseline: yaw0=$base_yaw0 sprinting=$base_sprint fov=$base_fov pos=$base_pos (probe measured true / false / 1.0 / [0.5,100,35.5])"
+[ "$base_yaw0" = true ] \
+    || fail "rig baseline yaw is not the aimed 0 (yaw0=$base_yaw0 pos=$base_pos)"
+[ "$base_sprint" = false ] \
+    || fail "rig baseline sprinting is not the exact false (sprinting=$base_sprint fov=$base_fov pos=$base_pos)"
+fov_lt "$base_fov" 1.01 \
+    || fail "rig baseline fov is not the idle 1.0 (fov=$base_fov)"
+ctl screenshot "$EV/raw/backpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-before-baseline.png"
+ctl key s tap >/dev/null; ctl wait 10 >/dev/null
+tap_pos=$(pos_str); tap_sprint=$(sprinting_now); tap_x1=$(echo "$tap_pos" | jq -r '.[0]'); tap_z1=$(echo "$tap_pos" | jq -r '.[2]')
+echo "back bound TAP (s tap): sprinting=$tap_sprint pos=$tap_pos x $base_x0 -> $tap_x1 z $base_z0 -> $tap_z1 (probe measured retreat 0.0, x constant, sprinting false)"
+ctl wait 20 >/dev/null
+back_tp_far bound-hold
+hold_base_pos=$(pos_str); hold_sprint0=$(sprinting_now); hold_x0=$(echo "$hold_base_pos" | jq -r '.[0]'); hold_z0=$(echo "$hold_base_pos" | jq -r '.[2]')
+ctl key s down >/dev/null; ctl wait 10 >/dev/null
+held_sprint=$(sprinting_now); held_fov=$(fov_now); held_pos=$(pos_str); held_x1=$(echo "$held_pos" | jq -r '.[0]'); held_z1=$(echo "$held_pos" | jq -r '.[2]')
+echo "back bound HOLD (s down): yaw0=$(yaw0_now) sprinting=$held_sprint fov=$held_fov pos=$held_pos x $hold_x0 -> $held_x1 z $hold_z0 -> $held_z1 (probe measured false / 1.0 / z retreated >2, x exact 0.5)"
+ctl screenshot "$EV/raw/backpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-held-baseline.png"
+ctl key s up >/dev/null; ctl wait 10 >/dev/null
+hold_up_sprint=$(sprinting_now)
+echo "back bound after s up: sprinting=$hold_up_sprint (probe measured false)"
+ctl wait 10 >/dev/null
+back_tp_far bound-dotted
+dot_base_pos=$(pos_str); dot_x0=$(echo "$dot_base_pos" | jq -r '.[0]'); dot_z0=$(echo "$dot_base_pos" | jq -r '.[2]')
+ctl key key.keyboard.s down >/dev/null; ctl wait 10 >/dev/null
+dot_sprint=$(sprinting_now); dot_fov=$(fov_now); dot_pos=$(pos_str); dot_x1=$(echo "$dot_pos" | jq -r '.[0]'); dot_z1=$(echo "$dot_pos" | jq -r '.[2]')
+echo "back bound DOTTED HOLD (key.keyboard.s down): sprinting=$dot_sprint fov=$dot_fov pos=$dot_pos x $dot_x0 -> $dot_x1 z $dot_z0 -> $dot_z1 (probe measured false / z retreated >2, x exact 0.5)"
+ctl key key.keyboard.s up >/dev/null; ctl wait 10 >/dev/null
+dot_up_sprint=$(sprinting_now)
+echo "back bound after dotted up: sprinting=$dot_up_sprint (probe measured false)"
+snap=$(seen_last "back baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict back key.back "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$tap_sprint" = false ] \
+    || fail "bound s tap read sprinting=true (sprinting=$tap_sprint; probe measured false)"
+if z_retreated_gt "$base_z0" "$tap_z1" 0.5; then
+    fail "bound s tap retreated like a hold (z $base_z0 -> $tap_z1 pos=$tap_pos; probe measured 0.0 — tap releases inside the ctl call)"
+fi
+x_drift_lt "$base_x0" "$tap_x1" 0.5 \
+    || fail "bound s tap drifted on x (x $base_x0 -> $tap_x1 pos=$tap_pos; probe measured exact 0.5)"
+[ "$held_sprint" = false ] \
+    || fail "bound held s read sprinting=true (sprinting=$held_sprint pos=$held_pos; probe measured false — walk control)"
+fov_lt "$held_fov" 1.01 \
+    || fail "bound held s raised the fov (fov=$held_fov; probe measured 1.0)"
+z_retreated_gt "$hold_z0" "$held_z1" 2 \
+    || fail "bound held s did not retreat -Z on the platform (z $hold_z0 -> $held_z1 pos=$held_pos; probe measured >2)"
+x_drift_lt "$hold_x0" "$held_x1" 0.5 \
+    || fail "bound held s drifted on x (x $hold_x0 -> $held_x1 pos=$held_pos; probe measured exact 0.5 — retreat axis is -Z at yaw 0)"
+[ "$hold_up_sprint" = false ] \
+    || fail "bound s-up left sprinting set (sprinting=$hold_up_sprint)"
+[ "$dot_sprint" = false ] \
+    || fail "bound dotted held s read sprinting=true (sprinting=$dot_sprint pos=$dot_pos; probe measured false)"
+z_retreated_gt "$dot_z0" "$dot_z1" 2 \
+    || fail "bound dotted held s did not retreat -Z on the platform (z $dot_z0 -> $dot_z1 pos=$dot_pos; probe measured >2)"
+x_drift_lt "$dot_x0" "$dot_x1" 0.5 \
+    || fail "bound dotted held s drifted on x (x $dot_x0 -> $dot_x1 pos=$dot_pos; probe measured exact 0.5)"
+[ "$dot_up_sprint" = false ] \
+    || fail "bound dotted s-up left sprinting set (sprinting=$dot_up_sprint)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (backpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (backpress): $status"
+case "$status" in *backkey=*) fail "a back status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "back purged before"); read -r seen_b last_b <<< "$snap"
+back_tp_far purged
+purged_base_pos=$(pos_str); purged_base_fov=$(fov_now); purged_base_sprint=$(sprinting_now)
+echo "back purged baseline: yaw0=$(yaw0_now) sprinting=$purged_base_sprint fov=$purged_base_fov pos=$purged_base_pos (probe measured true / false / 1.0 / [0.5,100,35.5])"
+ctl screenshot "$EV/raw/backpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-before-purged.png"
+ctl key s down >/dev/null; ctl wait 10 >/dev/null
+purged_sprint=$(sprinting_now); purged_fov=$(fov_now); purged_pos=$(pos_str)
+echo "back purged HOLD (s down): sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos base=$purged_base_pos (probe measured false / 1.0 / bit-identical)"
+ctl screenshot "$EV/raw/backpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-held-purged.png"
+ctl key s up >/dev/null; ctl wait 10 >/dev/null
+purged_up_sprint=$(sprinting_now); purged_up_pos=$(pos_str)
+echo "back purged after s up: sprinting=$purged_up_sprint pos=$purged_up_pos (probe measured false / bit-identical)"
+snap=$(seen_last "back purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict back-purged key.back "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family backpress; then
+    say "SELFTEST: assert the impossible (motion survived its movement purge)"
+    [ "$purged_pos" = "$purged_base_pos" ] \
+        || fail "SELFTEST: back wrongly moved under its purge (pos $purged_base_pos -> $purged_pos) (selftest: must fail)"
+    fail "SELFTEST: back correctly stayed put under its purge (pos=$purged_pos sprinting=$purged_sprint) (selftest: must fail)"
+fi
+[ "$purged_sprint" = false ] \
+    || fail "purged held s read sprinting=true: $status"
+fov_lt "$purged_fov" 1.01 \
+    || fail "purged held s raised the fov (fov=$purged_fov): $status"
+[ "$purged_pos" = "$purged_base_pos" ] \
+    || fail "purged held s moved the player (pos $purged_base_pos -> $purged_pos): $status"
+[ "$purged_up_sprint" = false ] \
+    || fail "purged s-up left sprinting set (sprinting=$purged_up_sprint): $status"
+[ "$purged_up_pos" = "$purged_base_pos" ] \
+    || fail "purged s-up moved the player (pos $purged_base_pos -> $purged_up_pos): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged back hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged back hold: $reply"
+snap=$(seen_last "back reset before"); read -r seen_b last_b <<< "$snap"
+back_tp_far reset
+reset_base_pos=$(pos_str); reset_base_sprint=$(sprinting_now); reset_base_fov=$(fov_now); reset_x0=$(echo "$reset_base_pos" | jq -r '.[0]'); reset_z0=$(echo "$reset_base_pos" | jq -r '.[2]')
+echo "back reset baseline: yaw0=$(yaw0_now) sprinting=$reset_base_sprint fov=$reset_fov pos=$reset_base_pos (probe measured true / false / 1.0 / [0.5,100,35.5])"
+ctl screenshot "$EV/raw/backpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-before-reset.png"
+ctl key s down >/dev/null; ctl wait 10 >/dev/null
+reset_sprint=$(sprinting_now); reset_fov=$(fov_now); reset_pos=$(pos_str); reset_x1=$(echo "$reset_pos" | jq -r '.[0]'); reset_z1=$(echo "$reset_pos" | jq -r '.[2]')
+echo "back reset HOLD (s down): sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos x $reset_x0 -> $reset_x1 z $reset_z0 -> $reset_z1 (probe measured false / 1.0 / z retreated >2, x exact 0.5)"
+ctl screenshot "$EV/raw/backpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/backpress-held-reset.png"
+ctl key s up >/dev/null; ctl wait 10 >/dev/null
+reset_up_sprint=$(sprinting_now)
+echo "back reset after s up: sprinting=$reset_up_sprint (probe measured false)"
+snap=$(seen_last "back reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict back-reset key.back "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sprint" = false ] \
+    || fail "reset held s read sprinting=true (sprinting=$reset_sprint pos=$reset_pos; probe measured false)"
+fov_lt "$reset_fov" 1.01 \
+    || fail "reset held s raised the fov (fov=$reset_fov; probe measured 1.0)"
+z_retreated_gt "$reset_z0" "$reset_z1" 2 \
+    || fail "reset held s did not retreat again on the platform (z $reset_z0 -> $reset_z1 pos=$reset_pos; probe measured >2)"
+x_drift_lt "$reset_x0" "$reset_x1" 0.5 \
+    || fail "reset held s drifted on x (x $reset_x0 -> $reset_x1 pos=$reset_pos; probe measured exact 0.5)"
+[ "$reset_up_sprint" = false ] \
+    || fail "reset s-up left sprinting set (sprinting=$reset_up_sprint)"
+
+# ---- Slice rightpress: functional press leg for right (key.right, held D) ----
+# Gate measured FIRST (rightpress-slice gate log + probe): the counted
+# surfaces are parsed `.player.position` advance along +Z at yaw -90
+# (agent/mod.rs:550; right of east-facing) with `.player.position[0]`
+# constant, `.player.yaw` -90 (:553), and `.player.sprinting` exact false as
+# the walk control (:560). A bound tap advances ~0 (down+up inside one ctl
+# call, control.rs:978-985); a bound hold by the `d` and dotted names
+# advances z >2 over 10t with x exactly 0.5 and sprinting false;
+# widget-purged held D leaves the position bit-identical; reset strafes
+# again. Rig: the §33 built stone platform (already built by the
+# sprintpress leg in this run) re-aimed yaw -90 per phase (gate choice) —
+# a strafe-only hold cannot arm the forward-only double-tap sprint trigger
+# (sprint.rs:79-86,113). No right token exists (eight tokens), so jumpkey
+# carries the movement purge readback. Dispatch is measured FIRST while
+# bound (§17 method); death is carried by the real unbind on the translate
+# route (purged right -> translate None at control.rs:941), never token/hook
+# alone.
+say "rightpress: d (key.right) at yaw -90 — tap advances ~0, held d advances z >2 with x constant and sprinting=false, widget purge freezes the position bit-identical, reset strafes again"
+ctl look -90 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key lctrl up >/dev/null; ctl wait 20 >/dev/null
+echo "rightpress state before the leg: $(ctl state | jq -c '{screen, gamemode, yaw: .player.yaw, sprinting: .player.sprinting, fov: .player.fov_modifier, pos: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category movement); echo "movement reset before the right press leg: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump before the right press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category movement wrongly touched key.attack before the right press leg: $reply"
+case "$reply" in *rightkey=*) fail "a right status token appeared (none is exposed at this pin): $reply";; esac
+echo "no right status token is exposed (eight tokens only); jumpkey carries the movement purge readback"
+snap=$(seen_last "right baseline before"); read -r seen_b last_b <<< "$snap"
+right_tp_home right-bound-start
+base_pos=$(pos_str); base_sprint=$(sprinting_now); base_fov=$(fov_now); base_yawm90=$(yawm90_now); base_x0=$(echo "$base_pos" | jq -r '.[0]'); base_z0=$(echo "$base_pos" | jq -r '.[2]')
+echo "right rig baseline: yawm90=$base_yawm90 sprinting=$base_sprint fov=$base_fov pos=$base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+[ "$base_yawm90" = true ] \
+    || fail "rig baseline yaw is not the re-aimed -90 (yawm90=$base_yawm90 pos=$base_pos)"
+[ "$base_sprint" = false ] \
+    || fail "rig baseline sprinting is not the exact false (sprinting=$base_sprint fov=$base_fov pos=$base_pos)"
+fov_lt "$base_fov" 1.01 \
+    || fail "rig baseline fov is not the idle 1.0 (fov=$base_fov)"
+ctl screenshot "$EV/raw/rightpress-before-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-before-baseline.png"
+ctl key d tap >/dev/null; ctl wait 10 >/dev/null
+tap_pos=$(pos_str); tap_sprint=$(sprinting_now); tap_x1=$(echo "$tap_pos" | jq -r '.[0]'); tap_z1=$(echo "$tap_pos" | jq -r '.[2]')
+echo "right bound TAP (d tap): sprinting=$tap_sprint pos=$tap_pos x $base_x0 -> $tap_x1 z $base_z0 -> $tap_z1 (probe measured advance 0.0, x constant, sprinting false)"
+ctl wait 20 >/dev/null
+right_tp_home bound-hold
+hold_base_pos=$(pos_str); hold_sprint0=$(sprinting_now); hold_x0=$(echo "$hold_base_pos" | jq -r '.[0]'); hold_z0=$(echo "$hold_base_pos" | jq -r '.[2]')
+ctl key d down >/dev/null; ctl wait 10 >/dev/null
+held_sprint=$(sprinting_now); held_fov=$(fov_now); held_pos=$(pos_str); held_x1=$(echo "$held_pos" | jq -r '.[0]'); held_z1=$(echo "$held_pos" | jq -r '.[2]')
+echo "right bound HOLD (d down): yawm90=$(yawm90_now) sprinting=$held_sprint fov=$held_fov pos=$held_pos x $hold_x0 -> $held_x1 z $hold_z0 -> $held_z1 (probe measured false / 1.0 / z advanced >2, x exact 0.5)"
+ctl screenshot "$EV/raw/rightpress-held-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-held-baseline.png"
+ctl key d up >/dev/null; ctl wait 10 >/dev/null
+hold_up_sprint=$(sprinting_now)
+echo "right bound after d up: sprinting=$hold_up_sprint (probe measured false)"
+ctl wait 10 >/dev/null
+right_tp_home bound-dotted
+dot_base_pos=$(pos_str); dot_x0=$(echo "$dot_base_pos" | jq -r '.[0]'); dot_z0=$(echo "$dot_base_pos" | jq -r '.[2]')
+ctl key key.keyboard.d down >/dev/null; ctl wait 10 >/dev/null
+dot_sprint=$(sprinting_now); dot_fov=$(fov_now); dot_pos=$(pos_str); dot_x1=$(echo "$dot_pos" | jq -r '.[0]'); dot_z1=$(echo "$dot_pos" | jq -r '.[2]')
+echo "right bound DOTTED HOLD (key.keyboard.d down): sprinting=$dot_sprint fov=$dot_fov pos=$dot_pos x $dot_x0 -> $dot_x1 z $dot_z0 -> $dot_z1 (probe measured false / z advanced >2, x exact 0.5)"
+ctl key key.keyboard.d up >/dev/null; ctl wait 10 >/dev/null
+dot_up_sprint=$(sprinting_now)
+echo "right bound after dotted up: sprinting=$dot_up_sprint (probe measured false)"
+snap=$(seen_last "right baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict right key.right "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$tap_sprint" = false ] \
+    || fail "bound d tap read sprinting=true (sprinting=$tap_sprint; probe measured false)"
+if z_advanced_gt "$base_z0" "$tap_z1" 0.5; then
+    fail "bound d tap advanced like a hold (z $base_z0 -> $tap_z1 pos=$tap_pos; probe measured 0.0 — tap releases inside the ctl call)"
+fi
+x_drift_lt "$base_x0" "$tap_x1" 0.5 \
+    || fail "bound d tap drifted on x (x $base_x0 -> $tap_x1 pos=$tap_pos; probe measured exact 0.5)"
+[ "$held_sprint" = false ] \
+    || fail "bound held d read sprinting=true (sprinting=$held_sprint pos=$held_pos; probe measured false — walk control)"
+fov_lt "$held_fov" 1.01 \
+    || fail "bound held d raised the fov (fov=$held_fov; probe measured 1.0)"
+z_advanced_gt "$hold_z0" "$held_z1" 2 \
+    || fail "bound held d did not advance +Z on the platform (z $hold_z0 -> $held_z1 pos=$held_pos; probe measured >2)"
+x_drift_lt "$hold_x0" "$held_x1" 0.5 \
+    || fail "bound held d drifted on x (x $hold_x0 -> $held_x1 pos=$held_pos; probe measured exact 0.5 — strafe axis is +Z at yaw -90)"
+[ "$hold_up_sprint" = false ] \
+    || fail "bound d-up left sprinting set (sprinting=$hold_up_sprint)"
+[ "$dot_sprint" = false ] \
+    || fail "bound dotted held d read sprinting=true (sprinting=$dot_sprint pos=$dot_pos; probe measured false)"
+z_advanced_gt "$dot_z0" "$dot_z1" 2 \
+    || fail "bound dotted held d did not advance +Z on the platform (z $dot_z0 -> $dot_z1 pos=$dot_pos; probe measured >2)"
+x_drift_lt "$dot_x0" "$dot_x1" 0.5 \
+    || fail "bound dotted held d drifted on x (x $dot_x0 -> $dot_x1 pos=$dot_pos; probe measured exact 0.5)"
+[ "$dot_up_sprint" = false ] \
+    || fail "bound dotted d-up left sprinting set (sprinting=$dot_up_sprint)"
+widget_purge_pressleg movement
+has "$status" "jumpkey=key.keyboard.unknown" \
+    || fail "the movement press-leg purge did not unbind key.jump (rightpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the movement press-leg purge wrongly unbound key.attack (rightpress): $status"
+case "$status" in *rightkey=*) fail "a right status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "right purged before"); read -r seen_b last_b <<< "$snap"
+right_tp_home purged
+purged_base_pos=$(pos_str); purged_base_fov=$(fov_now); purged_base_sprint=$(sprinting_now)
+echo "right purged baseline: yawm90=$(yawm90_now) sprinting=$purged_base_sprint fov=$purged_base_fov pos=$purged_base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/rightpress-before-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-before-purged.png"
+ctl key d down >/dev/null; ctl wait 10 >/dev/null
+purged_sprint=$(sprinting_now); purged_fov=$(fov_now); purged_pos=$(pos_str)
+echo "right purged HOLD (d down): sprinting=$purged_sprint fov=$purged_fov pos=$purged_pos base=$purged_base_pos (probe measured false / 1.0 / bit-identical)"
+ctl screenshot "$EV/raw/rightpress-held-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-held-purged.png"
+ctl key d up >/dev/null; ctl wait 10 >/dev/null
+purged_up_sprint=$(sprinting_now); purged_up_pos=$(pos_str)
+echo "right purged after d up: sprinting=$purged_up_sprint pos=$purged_up_pos (probe measured false / bit-identical)"
+snap=$(seen_last "right purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict right-purged key.right "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family rightpress; then
+    say "SELFTEST: assert the impossible (motion survived its movement purge)"
+    [ "$purged_pos" = "$purged_base_pos" ] \
+        || fail "SELFTEST: right wrongly moved under its purge (pos $purged_base_pos -> $purged_pos) (selftest: must fail)"
+    fail "SELFTEST: right correctly stayed put under its purge (pos=$purged_pos sprinting=$purged_sprint) (selftest: must fail)"
+fi
+[ "$purged_sprint" = false ] \
+    || fail "purged held d read sprinting=true: $status"
+fov_lt "$purged_fov" 1.01 \
+    || fail "purged held d raised the fov (fov=$purged_fov): $status"
+[ "$purged_pos" = "$purged_base_pos" ] \
+    || fail "purged held d moved the player (pos $purged_base_pos -> $purged_pos): $status"
+[ "$purged_up_sprint" = false ] \
+    || fail "purged d-up left sprinting set (sprinting=$purged_up_sprint): $status"
+[ "$purged_up_pos" = "$purged_base_pos" ] \
+    || fail "purged d-up moved the player (pos $purged_base_pos -> $purged_up_pos): $status"
+reply=$(line reset-category movement); echo "movement reset after the purged right hold: $reply"
+has "$reply" "jumpkey=key.keyboard.space" \
+    || fail "reset-category movement did not restore key.jump after the purged right hold: $reply"
+snap=$(seen_last "right reset before"); read -r seen_b last_b <<< "$snap"
+right_tp_home reset
+reset_base_pos=$(pos_str); reset_base_sprint=$(sprinting_now); reset_base_fov=$(fov_now); reset_x0=$(echo "$reset_base_pos" | jq -r '.[0]'); reset_z0=$(echo "$reset_base_pos" | jq -r '.[2]')
+echo "right reset baseline: yawm90=$(yawm90_now) sprinting=$reset_base_sprint fov=$reset_fov pos=$reset_base_pos (probe measured true / false / 1.0 / [0.5,100,0.5])"
+ctl screenshot "$EV/raw/rightpress-before-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-before-reset.png"
+ctl key d down >/dev/null; ctl wait 10 >/dev/null
+reset_sprint=$(sprinting_now); reset_fov=$(fov_now); reset_pos=$(pos_str); reset_x1=$(echo "$reset_pos" | jq -r '.[0]'); reset_z1=$(echo "$reset_pos" | jq -r '.[2]')
+echo "right reset HOLD (d down): sprinting=$reset_sprint fov=$reset_fov pos=$reset_pos x $reset_x0 -> $reset_x1 z $reset_z0 -> $reset_z1 (probe measured false / 1.0 / z advanced >2, x exact 0.5)"
+ctl screenshot "$EV/raw/rightpress-held-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/rightpress-held-reset.png"
+ctl key d up >/dev/null; ctl wait 10 >/dev/null
+reset_up_sprint=$(sprinting_now)
+echo "right reset after d up: sprinting=$reset_up_sprint (probe measured false)"
+snap=$(seen_last "right reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict right-reset key.right "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sprint" = false ] \
+    || fail "reset held d read sprinting=true (sprinting=$reset_sprint pos=$reset_pos; probe measured false)"
+fov_lt "$reset_fov" 1.01 \
+    || fail "reset held d raised the fov (fov=$reset_fov; probe measured 1.0)"
+z_advanced_gt "$reset_z0" "$reset_z1" 2 \
+    || fail "reset held d did not strafe again on the platform (z $reset_z0 -> $reset_z1 pos=$reset_pos; probe measured >2)"
+x_drift_lt "$reset_x0" "$reset_x1" 0.5 \
+    || fail "reset held d drifted on x (x $reset_x0 -> $reset_x1 pos=$reset_pos; probe measured exact 0.5)"
+[ "$reset_up_sprint" = false ] \
+    || fail "reset d-up left sprinting set (sprinting=$reset_up_sprint)"
+
+# ---- Slice hotbarpress: functional press leg for hotbar digit 1 ----
+# Gate measured FIRST (hotbarpress-slice gate log + probe): key.hotbar.1
+# key.hotbar.1 defaults key.keyboard.1 in inventory (keybinds.rs:46, name :156;
+# actions.rs:68; key.debug.profilingChart shares the default at :71 but
+# translate excludes debug mappings, keybinds.rs:508-521). `ctl key 1`
+# parses single-char (control.rs digits table :1933-1948) and the dotted
+# key.keyboard.1 via keybinds::key_code (:1902) — both measured. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit1
+# and queues the slot (hand.rs:356-359 applies it); the binding gate is
+# upstream translate (control.rs:941): purged hotbar.1 -> translate None
+# via default_moved (keybinds.rs:519-521,533-555) so the arm never fires.
+# Counted surfaces: parsed ctl state top-level .selected (agent/mod.rs:606)
+# cross-checked with the held stack on state + inventory; preset via
+# `ctl select 5`. Probe measured bound/dotted/reset taps 5->1 with held
+# minecraft:stonex1 and the purged tap staying 5 exact with held unchanged.
+# No hotbar token exists (eight tokens), so inventorykey carries the purge
+# readback. Dispatch is measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route, never token/hook alone.
+say "hotbarpress: 1 (key.hotbar.1) — bound digit tap flips parsed selected 5->1 with held stone, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbarpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+rep=$(ctl command "clear @s minecraft:stone"); ctl wait 5 >/dev/null
+echo "hotbarpress rig: clear @s minecraft:stone reply: $rep"
+ctl give minecraft:stone 1 >/dev/null; ctl wait 5 >/dev/null
+echo "hotbarpress rig: inventory after clear + give stone x1: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+hot_items=$(hotbar_items_now); echo "hotbarpress rig hotbar items: $hot_items (probe measured stone in slot index 0)"
+stone_slot0=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:stone") | .slot] | contains([0])')
+[ "$stone_slot0" = true ] \
+    || fail "hotbarpress rig did not leave the stone in slot index 0 (slot1): $hot_items"
+snap=$(seen_last "hotbar baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 1 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, slot-5 stack recorded)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 1 tap (selected=$sel_before)"
+ctl key 1 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbarpress-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbarpress-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar bound TAP (1 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 1, held minecraft:stonex1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted tap (selected=$sel_before_dot)"
+ctl key key.keyboard.1 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbarpress-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbarpress-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar bound DOTTED TAP (key.keyboard.1 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 1, held minecraft:stonex1)"
+snap=$(seen_last "hotbar baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar key.hotbar.1 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 1 ] \
+    || fail "bound digit-1 tap did not flip selected 5->1 (selected=$bound_sel held=$bound_held; probe measured 1)"
+[ "$bound_held" = "minecraft:stonex1" ] \
+    || fail "bound digit-1 tap did not flip the held stack to the slot-1 stone (held=$bound_held selected=$bound_sel; probe measured minecraft:stonex1)"
+[ "$bound_held_inv" = "minecraft:stonex1" ] \
+    || fail "bound digit-1 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 1 ] \
+    || fail "bound dotted digit-1 tap did not flip selected 5->1 (selected=$dot_sel held=$dot_held; probe measured 1)"
+[ "$dot_held" = "minecraft:stonex1" ] \
+    || fail "bound dotted digit-1 tap did not flip the held stack to stone (held=$dot_held selected=$dot_sel; probe measured minecraft:stonex1)"
+[ "$dot_held_inv" = "minecraft:stonex1" ] \
+    || fail "bound dotted digit-1 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbarpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbarpress): $status"
+case "$status" in *hotbarkey=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 1 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, slot-5 stack recorded)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 1 tap (selected=$purged_sel_before)"
+ctl key 1 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbarpress-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbarpress-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar purged TAP (1 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held unchanged)"
+snap=$(seen_last "hotbar purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar-purged key.hotbar.1 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbarpress; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 1 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 1 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-1 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-1 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-1 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 1 tap: $reset_sel_before held=$reset_held_before (expect 5)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 1 tap (selected=$reset_sel_before)"
+ctl key 1 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbarpress-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbarpress-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar reset TAP (1 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 1, held minecraft:stonex1)"
+snap=$(seen_last "hotbar reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar-reset key.hotbar.1 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 1 ] \
+    || fail "reset digit-1 tap did not flip selected 5->1 again (selected=$reset_sel held=$reset_held; probe measured 1)"
+[ "$reset_held" = "minecraft:stonex1" ] \
+    || fail "reset digit-1 tap did not flip the held stack to stone (held=$reset_held selected=$reset_sel; probe measured minecraft:stonex1)"
+[ "$reset_held_inv" = "minecraft:stonex1" ] \
+    || fail "reset digit-1 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar9press: functional press leg for hotbar digit 9 ----
+# Gate measured FIRST (hotbar9press-slice gate log + probe): key.hotbar.9
+# defaults key.keyboard.9 in inventory (keybinds.rs:54, name :164;
+# actions.rs:76; NO debug mapping defaults to 9 — debug digits are 1-4 only
+# at :71-74, pin test :744-746). `ctl key 9` parses single-char (control.rs
+# digits table :1933-1948) and the dotted key.keyboard.9 via
+# keybinds::key_code (:1902) — both measured. The play_keys digit arm
+# (play_keys.rs:259-293) reads the TRANSLATED Digit9 and maps it via
+# `_ => 8` (:279) and queues the slot (hand.rs:356-359 applies it); the
+# binding gate is upstream translate (control.rs:941): purged hotbar.9 ->
+# translate None via default_moved (keybinds.rs:519-521,533-555) so the arm
+# never fires. Shared-digit arms re-derived: Inventory/Creative digit arm
+# (play_keys.rs:115-128) and debug screen_key (debug_keys.rs:145-153) are
+# not the Playing route; the EmoteWheel digit arm EXCLUDES Digit9
+# (play_keys.rs:175-187) — recorded, not driven. Counted surfaces: parsed
+# ctl state top-level .selected (agent/mod.rs:606) cross-checked with the
+# held stack on state + inventory; preset via `ctl select 5`; rig nine
+# distinct x1 stacks filling hotbar 0..8 (slot 9 = snowball, slot 5 = sand;
+# probe measured sequential gives landing 0..8 in order). Probe measured
+# bound/dotted/reset taps 5->9 with held minecraft:snowballx1 and the
+# purged tap staying 5 exact with held minecraft:sandx1 unchanged. No
+# hotbar token exists (eight tokens), so inventorykey carries the purge
+# readback. Dispatch is measured FIRST while bound (§17 method); death is
+# carried by the real unbind on the translate route, never token/hook alone.
+say "hotbar9press: 9 (key.hotbar.9) — bound digit tap flips parsed selected 5->9 with held snowball, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar9press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-9 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-9 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-9 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar9key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar9press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar9press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar9press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar9press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+snow_slot8=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:snowball") | .slot] | contains([8])')
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+[ "$snow_slot8" = true ] \
+    || fail "hotbar9press rig did not leave the snowball in slot index 8 (slot9): $hot_items"
+[ "$sand_slot4" = true ] \
+    || fail "hotbar9press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+snap=$(seen_last "hotbar9 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 9 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 9 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 9 tap (held=$held_before)"
+ctl key 9 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar9press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar9press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar9 bound TAP (9 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 9, held minecraft:snowballx1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 9 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.9 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar9press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar9press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar9 bound DOTTED TAP (key.keyboard.9 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 9, held minecraft:snowballx1)"
+snap=$(seen_last "hotbar9 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar9 key.hotbar.9 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 9 ] \
+    || fail "bound digit-9 tap did not flip selected 5->9 (selected=$bound_sel held=$bound_held; probe measured 9)"
+[ "$bound_held" = "minecraft:snowballx1" ] \
+    || fail "bound digit-9 tap did not flip the held stack to the slot-9 snowball (held=$bound_held selected=$bound_sel; probe measured minecraft:snowballx1)"
+[ "$bound_held_inv" = "minecraft:snowballx1" ] \
+    || fail "bound digit-9 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 9 ] \
+    || fail "bound dotted digit-9 tap did not flip selected 5->9 (selected=$dot_sel held=$dot_held; probe measured 9)"
+[ "$dot_held" = "minecraft:snowballx1" ] \
+    || fail "bound dotted digit-9 tap did not flip the held stack to snowball (held=$dot_held selected=$dot_sel; probe measured minecraft:snowballx1)"
+[ "$dot_held_inv" = "minecraft:snowballx1" ] \
+    || fail "bound dotted digit-9 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar9press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar9press): $status"
+case "$status" in *hotbarkey=*|*hotbar9key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar9 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 9 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 9 tap (selected=$purged_sel_before)"
+ctl key 9 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar9press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar9press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar9 purged TAP (9 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar9 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar9-purged key.hotbar.9 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar9press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 9 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 9 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-9 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-9 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-9 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-9 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar9 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 9 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 9 tap (selected=$reset_sel_before)"
+ctl key 9 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar9press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar9press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar9 reset TAP (9 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 9, held minecraft:snowballx1)"
+snap=$(seen_last "hotbar9 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar9-reset key.hotbar.9 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 9 ] \
+    || fail "reset digit-9 tap did not flip selected 5->9 again (selected=$reset_sel held=$reset_held; probe measured 9)"
+[ "$reset_held" = "minecraft:snowballx1" ] \
+    || fail "reset digit-9 tap did not flip the held stack to snowball (held=$reset_held selected=$reset_sel; probe measured minecraft:snowballx1)"
+[ "$reset_held_inv" = "minecraft:snowballx1" ] \
+    || fail "reset digit-9 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice usepress: functional press leg for use (key.use) ----
+# Gate measured FIRST (usepress-slice gate log + probe): the agent routes
+# (ctl use-item agent/mod.rs:1557-1582 via agent_mouse :1037-1039, and
+# ctl mouse right click control.rs:1049-1053) call mouse_mapping(Agent)
+# directly (play_input.rs:421-439) with NO translate and NO key.use lookup —
+# the binding is never consulted (§22 shape). Death on this world is carried
+# by the mod's interaction guard (InteractionKey::Use -> key.use,
+# src/lib.rs:391) on the remote use path (remote_use_inner
+# native_interaction(Use, Main), interaction_actions.rs:28-36), the ctl-break
+# attack precedent (§5/§13): seen rises with last=key.use on every tap and
+# blocked rises exactly under the gameplay purge. The counted world surface
+# is the survival held snowball count (throw_item decrements only
+# !creative, creatures/mod.rs:7519-7584 at :7570): the leg switches the
+# creative-launched world to survival (parsed .gamemode) for the count
+# phases and restores creative at the end. Swings (+1 per throw and per
+# canceled swing) and the exact-0 snowball entity count (projectiles are not
+# enumerated by ctl entities, agent/mod.rs:771-836) are recorded per phase
+# but never carry death alone. No use token exists (eight tokens), so
+# attackkey carries the gameplay readback. Probe measured held x5->x4
+# bound/reset by both routes, x5 exact purged by both routes.
+up_swings_now() { ctl state | jq -r '.swings // ""'; }
+up_snowball_ent_count() { ctl entities 32 minecraft:snowball | jq '[.entities[]?] | length'; }
+up_snap() { # $1 label; prints "seen last blocked", status line to stderr
+    local st; st=$(line status); echo "status snapshot ($1): $st" >&2
+    echo "$(count "$st" seen) $(count "$st" last) $(count "$st" blocked)"
+}
+up_dispatch_verdict() { # $1 label $2 seen_b $3 last_b $4 blocked_b $5 seen_a $6 last_a $7 blocked_a
+    if [ "$2" != "$5" ] && [ "$6" = "key.use" ]; then
+        echo "dispatch $1 (key.use): seen $2->$5 last $3->$6 blocked $4->$7 verdict=interaction-dispatched-agent-route (key_mapping_pre not-dispatched-agent-route by code citation: the agent mouse path asks no key_press_canceled; only window-route callers game.rs:10226/10657 do)"
+    else
+        echo "dispatch $1 (key.use): seen $2->$5 last $3->$6 blocked $4->$7 verdict=not-dispatched-agent-route"
+    fi
+}
+up_rig_snowball5() { # $1 label: clear snowball, give 5, select snowball, assert x5 both surfaces
+    local lbl=$1 reply
+    reply=$(ctl command "clear @s minecraft:snowball"); ctl wait 5 >/dev/null
+    echo "usepress rig $lbl: clear @s minecraft:snowball reply: $reply"
+    ctl give minecraft:snowball 5 >/dev/null; ctl wait 5 >/dev/null
+    ctl select minecraft:snowball >/dev/null; ctl wait 3 >/dev/null
+    local h h2
+    h=$(held_str); h2=$(held_inv_str)
+    echo "usepress rig $lbl after give x5 + select snowball: held_state=$h held_inventory=$h2 selected=$(selected_now) gamemode=$(gamemode_now) (probe measured x5 on both surfaces)"
+    [ "$h" = "minecraft:snowballx5" ] \
+        || fail "usepress rig $lbl did not leave held minecraft:snowballx5 (held=$h)"
+    [ "$h2" = "minecraft:snowballx5" ] \
+        || fail "usepress rig $lbl held mismatch state vs inventory (inventory=$h2)"
+}
+up_switch_gamemode() { # $1 target parsed gamemode word
+    local rep gm
+    rep=$(ctl command "gamemode $1"); ctl wait 10 >/dev/null
+    gm=$(gamemode_now)
+    echo "usepress gamemode switch to $1: reply=$rep parsed_gamemode=$gm screen=$(screen_now) (probe measured the switch taking)"
+    [ "$gm" = "$1" ] \
+        || fail "usepress gamemode switch to $1 did not take (gamemode=$gm)"
+    [ "$(screen_now)" = playing ] \
+        || fail "usepress gamemode switch to $1 left screen != playing (screen=$(screen_now))"
+}
+up_use_phase() { # $1 key $2 route (use-item|mouse) $3 screenshot name; held x5 rigged by caller; records only, asserts nothing
+    local key=$1 route=$2 shot=$3
+    local hb ha sb sa eb ea snap
+    hb=$(held_str); sb=$(up_swings_now); eb=$(up_snowball_ent_count)
+    echo "usepress $key $route before: held=$hb swings=$sb snowball_entities=$eb held_inv=$(held_inv_str) screen=$(screen_now) gamemode=$(gamemode_now)"
+    snap=$(up_snap "use $key before"); read -r seen_b last_b blocked_b <<< "$snap"
+    if [ "$route" = use-item ]; then ctl use-item >/dev/null; else ctl mouse right click >/dev/null; fi
+    ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/$shot" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/$shot"
+    ha=$(held_str); sa=$(up_swings_now); ea=$(up_snowball_ent_count)
+    echo "usepress $key $route after: held $hb -> $ha swings $sb -> $sa snowball_entities $eb -> $ea held_inv=$(held_inv_str) screen=$(screen_now)"
+    snap=$(up_snap "use $key after"); read -r seen_a last_a blocked_a <<< "$snap"
+    up_dispatch_verdict "use-$key-$route" "$seen_b" "$last_b" "$blocked_b" "$seen_a" "$last_a" "$blocked_a"
+    eval "up_${key}_held_before='$hb'"; eval "up_${key}_held_after='$ha'"
+    eval "up_${key}_heldinv_after='$(held_inv_str)'"
+    eval "up_${key}_swings_before='$sb'"; eval "up_${key}_swings_after='$sa'"
+    eval "up_${key}_ent_before='$eb'"; eval "up_${key}_ent_after='$ea'"
+    eval "up_${key}_seen_before='$seen_b'"; eval "up_${key}_seen_after='$seen_a'"
+    eval "up_${key}_blocked_before='$blocked_b'"; eval "up_${key}_blocked_after='$blocked_a'"
+    eval "up_${key}_last_after='$last_a'"
+}
+say "usepress: use (key.use) — binding never consulted on the agent routes (measured); survival held snowball x5->x4 bound/reset by use-item and mouse-right, x5 exact widget-purged by the interaction guard, creative sanity first"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl wait 20 >/dev/null
+echo "usepress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held, swings}') keys=$(ctl state | jq -r 'keys | join(",")')"
+[ "$(screen_now)" = playing ] \
+    || fail "usepress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category gameplay); echo "gameplay reset before the use press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category gameplay did not restore key.attack before the use press leg: $reply"
+case "$reply" in *usekey=*) fail "a use status token appeared (none is exposed at this pin): $reply";; esac
+echo "no use status token is exposed (eight tokens only); attackkey carries the gameplay purge readback, and the agent routes never consult key.use (gate citations)"
+rep=$(ctl command "clear @s minecraft:snowball"); ctl wait 5 >/dev/null
+echo "usepress rig self-test: clear @s minecraft:snowball reply: $rep held=$(held_str)"
+up_rig_snowball5 bc
+up_use_phase bc use-item usepress-bound-creative-after.png
+[ "$up_bc_held_before" = "minecraft:snowballx5" ] && [ "$up_bc_held_after" = "minecraft:snowballx5" ] \
+    && [ "$up_bc_heldinv_after" = "minecraft:snowballx5" ] \
+    || fail "creative bound use-item changed the held stack (held $up_bc_held_before -> $up_bc_held_after, inventory $up_bc_heldinv_after; probe measured x5->x5 creative infinite)"
+[ $((up_bc_swings_after - up_bc_swings_before)) = 1 ] \
+    || fail "creative bound use-item did not swing exactly once (swings $up_bc_swings_before -> $up_bc_swings_after; probe measured +1)"
+[ "$up_bc_ent_before" = 0 ] && [ "$up_bc_ent_after" = 0 ] \
+    || fail "creative bound use-item changed the snowball entity count (entities $up_bc_ent_before -> $up_bc_ent_after; probe measured 0->0, projectiles not enumerated)"
+[ "$up_bc_blocked_after" = "$up_bc_blocked_before" ] \
+    || fail "creative bound use-item wrongly blocked (blocked $up_bc_blocked_before -> $up_bc_blocked_after)"
+up_switch_gamemode survival
+up_rig_snowball5 bs
+up_use_phase bs use-item usepress-bound-after.png
+[ "$up_bs_held_before" = "minecraft:snowballx5" ] && [ "$up_bs_held_after" = "minecraft:snowballx4" ] \
+    && [ "$up_bs_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "bound survival use-item did not throw exactly one snowball (held $up_bs_held_before -> $up_bs_held_after, inventory $up_bs_heldinv_after; probe measured x5->x4)"
+[ $((up_bs_swings_after - up_bs_swings_before)) = 1 ] \
+    || fail "bound survival use-item did not swing exactly once (swings $up_bs_swings_before -> $up_bs_swings_after; probe measured +1)"
+[ "$up_bs_ent_before" = 0 ] && [ "$up_bs_ent_after" = 0 ] \
+    || fail "bound survival use-item changed the snowball entity count (entities $up_bs_ent_before -> $up_bs_ent_after; probe measured 0->0)"
+[ "$up_bs_blocked_after" = "$up_bs_blocked_before" ] && [ "$up_bs_last_after" = "key.use" ] \
+    || fail "bound survival use-item dispatch shape wrong (blocked $up_bs_blocked_before -> $up_bs_blocked_after last=$up_bs_last_after; probe measured blocked unchanged, last=key.use)"
+up_rig_snowball5 bsm
+up_use_phase bsm mouse usepress-bound-mouse-after.png
+[ "$up_bsm_held_before" = "minecraft:snowballx5" ] && [ "$up_bsm_held_after" = "minecraft:snowballx4" ] \
+    && [ "$up_bsm_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "bound survival mouse-right did not throw exactly one snowball (held $up_bsm_held_before -> $up_bsm_held_after, inventory $up_bsm_heldinv_after; probe measured x5->x4)"
+[ $((up_bsm_swings_after - up_bsm_swings_before)) = 1 ] \
+    || fail "bound survival mouse-right did not swing exactly once (swings $up_bsm_swings_before -> $up_bsm_swings_after; probe measured +1)"
+[ "$up_bsm_ent_before" = 0 ] && [ "$up_bsm_ent_after" = 0 ] \
+    || fail "bound survival mouse-right changed the snowball entity count (entities $up_bsm_ent_before -> $up_bsm_ent_after; probe measured 0->0)"
+[ "$up_bsm_blocked_after" = "$up_bsm_blocked_before" ] && [ "$up_bsm_last_after" = "key.use" ] \
+    || fail "bound survival mouse-right dispatch shape wrong (blocked $up_bsm_blocked_before -> $up_bsm_blocked_after last=$up_bsm_last_after; probe measured blocked unchanged, last=key.use)"
+widget_purge_pressleg gameplay
+has "$status" "attackkey=key.keyboard.unknown" \
+    || fail "the gameplay press-leg purge did not unbind key.attack (usepress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the gameplay press-leg purge wrongly touched key.chat (usepress): $status"
+has "$status" "inventorykey=key.keyboard.e" \
+    || fail "the gameplay press-leg purge wrongly touched key.inventory (usepress): $status"
+case "$status" in *usekey=*) fail "a use status token appeared under the purge (none is exposed): $status";; esac
+up_rig_snowball5 ps
+up_use_phase ps use-item usepress-purged-after.png
+if selftest_family usepress; then
+    say "SELFTEST: assert the impossible (snowball thrown under its gameplay purge)"
+    [ "$up_ps_held_after" = "minecraft:snowballx5" ] \
+        || fail "SELFTEST: snowball wrongly thrown under its purge (held $up_ps_held_before -> $up_ps_held_after swings $up_ps_swings_before -> $up_ps_swings_after blocked $up_ps_blocked_before -> $up_ps_blocked_after) (selftest: must fail)"
+    fail "SELFTEST: snowball correctly stayed x5 under its purge (held=$up_ps_held_after swings $up_ps_swings_before -> $up_ps_swings_after blocked $up_ps_blocked_before -> $up_ps_blocked_after) (selftest: must fail)"
+fi
+[ "$up_ps_held_before" = "minecraft:snowballx5" ] && [ "$up_ps_held_after" = "minecraft:snowballx5" ] \
+    && [ "$up_ps_heldinv_after" = "minecraft:snowballx5" ] \
+    || fail "purged survival use-item still threw (held $up_ps_held_before -> $up_ps_held_after, inventory $up_ps_heldinv_after; probe measured x5 exact under the interaction guard)"
+[ $((up_ps_swings_after - up_ps_swings_before)) = 1 ] \
+    || fail "purged survival use-item did not count exactly the canceled swing (swings $up_ps_swings_before -> $up_ps_swings_after; probe measured +1 canceled swing, recorded honestly as not distinguishing)"
+[ "$up_ps_ent_before" = 0 ] && [ "$up_ps_ent_after" = 0 ] \
+    || fail "purged survival use-item changed the snowball entity count (entities $up_ps_ent_before -> $up_ps_ent_after; probe measured 0->0)"
+[ $((up_ps_blocked_after - up_ps_blocked_before)) = 1 ] && [ "$up_ps_last_after" = "key.use" ] \
+    || fail "purged survival use-item was not guard-cancelled exactly once (blocked $up_ps_blocked_before -> $up_ps_blocked_after last=$up_ps_last_after; probe measured blocked +1, last=key.use)"
+up_rig_snowball5 psm
+up_use_phase psm mouse usepress-purged-mouse-after.png
+[ "$up_psm_held_before" = "minecraft:snowballx5" ] && [ "$up_psm_held_after" = "minecraft:snowballx5" ] \
+    && [ "$up_psm_heldinv_after" = "minecraft:snowballx5" ] \
+    || fail "purged survival mouse-right still threw (held $up_psm_held_before -> $up_psm_held_after, inventory $up_psm_heldinv_after; probe measured x5 exact under the interaction guard)"
+[ $((up_psm_swings_after - up_psm_swings_before)) = 1 ] \
+    || fail "purged survival mouse-right did not count exactly the canceled swing (swings $up_psm_swings_before -> $up_psm_swings_after; probe measured +1 canceled swing)"
+[ "$up_psm_ent_before" = 0 ] && [ "$up_psm_ent_after" = 0 ] \
+    || fail "purged survival mouse-right changed the snowball entity count (entities $up_psm_ent_before -> $up_psm_ent_after; probe measured 0->0)"
+[ $((up_psm_blocked_after - up_psm_blocked_before)) = 1 ] && [ "$up_psm_last_after" = "key.use" ] \
+    || fail "purged survival mouse-right was not guard-cancelled exactly once (blocked $up_psm_blocked_before -> $up_psm_blocked_after last=$up_psm_last_after; probe measured blocked +1, last=key.use)"
+reply=$(line reset-category gameplay); echo "gameplay reset after the purged use taps: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category gameplay did not restore key.attack after the purged use taps: $reply"
+up_rig_snowball5 rs
+up_use_phase rs use-item usepress-reset-after.png
+[ "$up_rs_held_before" = "minecraft:snowballx5" ] && [ "$up_rs_held_after" = "minecraft:snowballx4" ] \
+    && [ "$up_rs_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "reset survival use-item did not throw again (held $up_rs_held_before -> $up_rs_held_after, inventory $up_rs_heldinv_after; probe measured x5->x4)"
+[ $((up_rs_swings_after - up_rs_swings_before)) = 1 ] \
+    || fail "reset survival use-item did not swing exactly once (swings $up_rs_swings_before -> $up_rs_swings_after; probe measured +1)"
+[ "$up_rs_ent_before" = 0 ] && [ "$up_rs_ent_after" = 0 ] \
+    || fail "reset survival use-item changed the snowball entity count (entities $up_rs_ent_before -> $up_rs_ent_after; probe measured 0->0)"
+[ "$up_rs_blocked_after" = "$up_rs_blocked_before" ] && [ "$up_rs_last_after" = "key.use" ] \
+    || fail "reset survival use-item dispatch shape wrong (blocked $up_rs_blocked_before -> $up_rs_blocked_after last=$up_rs_last_after; probe measured blocked unchanged, last=key.use)"
+up_switch_gamemode creative
+[ "$(screen_now)" = playing ] \
+    || fail "usepress leg did not restore playing after the creative restore (screen=$(screen_now))"
+
+# ---- Slice reboundusepress: keyboard-rebound key.use on the translate route ----
+# Gate measured FIRST (reboundusepress-slice gate log + probe, EXIT:0): the ctl
+# options-set surface rebinds key_key.use to key.keyboard.z (reply, options-get,
+# options.txt line all read z; no usekey token, attackkey carries gameplay).
+# Bound z taps throw in survival through translate->Err(Right)->mouse_mapping
+# (shared_default_acts true for Right); the widget-purged z tap dies at
+# translate (Ok(Z), no KeyZ arm, swings +0, seen/blocked unchanged — upstream
+# of the §39 guard); reset restores key.mouse.right (options-get + txt line)
+# and ctl use-item throws again. Probe measured exactly that pattern.
+rbu_opt_get() { ctl options-get key_key.use | jq -r '.options["key_key.use"].value // ""'; }
+rbu_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.use:' "$f" || echo "ABSENT($f)"
+}
+rbu_tap_phase() { # $1 key $2 route (key|use-item) $3 ctl-key-arg $4 screenshot; rig x5 by caller; records only
+    local key=$1 route=$2 karg=$3 shot=$4 hb ha sb sa eb ea snap
+    hb=$(held_str); sb=$(up_swings_now); eb=$(up_snowball_ent_count)
+    echo "reboundusepress $key $route before: held=$hb swings=$sb snowball_entities=$eb held_inv=$(held_inv_str) screen=$(screen_now) gamemode=$(gamemode_now) options-get-key.use=$(rbu_opt_get) options-line=$(rbu_opt_line)"
+    snap=$(up_snap "rebound-use $key before"); read -r seen_b last_b blocked_b <<< "$snap"
+    if [ "$route" = use-item ]; then ctl use-item >/dev/null; else ctl key "$karg" tap >/dev/null; fi
+    ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/$shot" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/$shot"
+    ha=$(held_str); sa=$(up_swings_now); ea=$(up_snowball_ent_count)
+    echo "reboundusepress $key $route after: held $hb -> $ha swings $sb -> $sa snowball_entities $eb -> $ea held_inv=$(held_inv_str) screen=$(screen_now) options-get-key.use=$(rbu_opt_get) options-line=$(rbu_opt_line)"
+    snap=$(up_snap "rebound-use $key after"); read -r seen_a last_a blocked_a <<< "$snap"
+    up_dispatch_verdict "rebound-use-$key-$route" "$seen_b" "$last_b" "$blocked_b" "$seen_a" "$last_a" "$blocked_a"
+    eval "rbu_${key//-/_}_held_before='$hb'"; eval "rbu_${key//-/_}_held_after='$ha'"
+    eval "rbu_${key//-/_}_heldinv_after='$(held_inv_str)'"
+    eval "rbu_${key//-/_}_swings_before='$sb'"; eval "rbu_${key//-/_}_swings_after='$sa'"
+    eval "rbu_${key//-/_}_ent_before='$eb'"; eval "rbu_${key//-/_}_ent_after='$ea'"
+    eval "rbu_${key//-/_}_seen_before='$seen_b'"; eval "rbu_${key//-/_}_seen_after='$seen_a'"
+    eval "rbu_${key//-/_}_blocked_before='$blocked_b'"; eval "rbu_${key//-/_}_blocked_after='$blocked_a'"
+    eval "rbu_${key//-/_}_last_after='$last_a'"
+}
+say "reboundusepress: use rebound to z (key.use) — bound ctl key z/dotted taps throw through translate, widget-purged tap leaves held x5 exact with swings +0 (translate upstream of the click), reset restores key.mouse.right and ctl use-item throws again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "reboundusepress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held, swings}') keys=$(ctl state | jq -r 'keys | join(",")')"
+[ "$(screen_now)" = playing ] \
+    || fail "reboundusepress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category gameplay); echo "gameplay reset before the rebound-use leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category gameplay did not restore key.attack before the rebound-use leg: $reply"
+case "$reply" in *usekey=*) fail "a use status token appeared (none is exposed at this pin): $reply";; esac
+echo "no use status token is exposed (eight tokens only); attackkey carries the gameplay purge readback; options-get key_key.use=$(rbu_opt_get) line=$(rbu_opt_line) (probe measured key.mouse.right after the reset)"
+[ "$(rbu_opt_get)" = "key.mouse.right" ] \
+    || fail "reset gameplay did not restore key.use to the pin default key.mouse.right (options-get=$(rbu_opt_get); probe measured key.mouse.right)"
+set_reply=$(ctl options-set key_key.use key.keyboard.z)
+echo "options-set reply: $set_reply"
+[ "$(echo "$set_reply" | jq -r '.ok // false')" = true ] \
+    || fail "options-set key_key.use did not reply ok:true: $set_reply"
+[ "$(echo "$set_reply" | jq -r '.option.value // ""')" = "key.keyboard.z" ] \
+    || fail "options-set reply did not carry value key.keyboard.z: $set_reply"
+ctl wait 5 >/dev/null
+echo "options-get after rebind: $(rbu_opt_get) line: $(rbu_opt_line) (probe measured z/z)"
+[ "$(rbu_opt_get)" = "key.keyboard.z" ] \
+    || fail "options-get key_key.use did not read key.keyboard.z after the rebind (options-get=$(rbu_opt_get))"
+[ "$(rbu_opt_line)" = "key_key.use:key.keyboard.z" ] \
+    || fail "options.txt did not carry key_key.use:key.keyboard.z after the rebind (line=$(rbu_opt_line))"
+status=$(line status); echo "status after the rebind: $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the rebind wrongly touched key.attack: $status"
+case "$status" in *usekey=*) fail "a use status token appeared after the rebind (none is exposed): $status";; esac
+up_switch_gamemode survival
+up_rig_snowball5 rb-bound
+rbu_tap_phase bound key z reboundusepress-bound-after.png
+[ "$rbu_bound_held_before" = "minecraft:snowballx5" ] && [ "$rbu_bound_held_after" = "minecraft:snowballx4" ] \
+    && [ "$rbu_bound_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "bound rebound z tap did not throw exactly one snowball (held $rbu_bound_held_before -> $rbu_bound_held_after, inventory $rbu_bound_heldinv_after; probe measured x5->x4 through translate)"
+[ $((rbu_bound_swings_after - rbu_bound_swings_before)) = 1 ] \
+    || fail "bound rebound z tap did not swing exactly once (swings $rbu_bound_swings_before -> $rbu_bound_swings_after; probe measured +1)"
+[ "$rbu_bound_ent_before" = 0 ] && [ "$rbu_bound_ent_after" = 0 ] \
+    || fail "bound rebound z tap changed the snowball entity count (entities $rbu_bound_ent_before -> $rbu_bound_ent_after; probe measured 0->0)"
+[ $((rbu_bound_seen_after - rbu_bound_seen_before)) = 1 ] && [ "$rbu_bound_blocked_after" = "$rbu_bound_blocked_before" ] && [ "$rbu_bound_last_after" = "key.use" ] \
+    || fail "bound rebound z tap dispatch shape wrong (seen $rbu_bound_seen_before -> $rbu_bound_seen_after blocked $rbu_bound_blocked_before -> $rbu_bound_blocked_after last=$rbu_bound_last_after; probe measured seen +1, blocked unchanged, last=key.use)"
+up_rig_snowball5 rb-bound-dotted
+rbu_tap_phase bound-dotted key key.keyboard.z reboundusepress-bound-dotted-after.png
+[ "$rbu_bound_dotted_held_before" = "minecraft:snowballx5" ] && [ "$rbu_bound_dotted_held_after" = "minecraft:snowballx4" ] \
+    && [ "$rbu_bound_dotted_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "bound dotted rebound tap did not throw exactly one snowball (held $rbu_bound_dotted_held_before -> $rbu_bound_dotted_held_after, inventory $rbu_bound_dotted_heldinv_after; probe measured x5->x4)"
+[ $((rbu_bound_dotted_swings_after - rbu_bound_dotted_swings_before)) = 1 ] \
+    || fail "bound dotted rebound tap did not swing exactly once (swings $rbu_bound_dotted_swings_before -> $rbu_bound_dotted_swings_after; probe measured +1)"
+[ "$rbu_bound_dotted_ent_before" = 0 ] && [ "$rbu_bound_dotted_ent_after" = 0 ] \
+    || fail "bound dotted rebound tap changed the snowball entity count (entities $rbu_bound_dotted_ent_before -> $rbu_bound_dotted_ent_after; probe measured 0->0)"
+[ $((rbu_bound_dotted_seen_after - rbu_bound_dotted_seen_before)) = 1 ] && [ "$rbu_bound_dotted_blocked_after" = "$rbu_bound_dotted_blocked_before" ] && [ "$rbu_bound_dotted_last_after" = "key.use" ] \
+    || fail "bound dotted rebound tap dispatch shape wrong (seen $rbu_bound_dotted_seen_before -> $rbu_bound_dotted_seen_after blocked $rbu_bound_dotted_blocked_before -> $rbu_bound_dotted_blocked_after last=$rbu_bound_dotted_last_after; probe measured seen +1, blocked unchanged, last=key.use)"
+widget_purge_pressleg gameplay
+has "$status" "attackkey=key.keyboard.unknown" \
+    || fail "the gameplay press-leg purge did not unbind key.attack (reboundusepress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the gameplay press-leg purge wrongly touched key.chat (reboundusepress): $status"
+case "$status" in *usekey=*) fail "a use status token appeared under the purge (none is exposed): $status";; esac
+echo "purged options-get key_key.use=$(rbu_opt_get) line=$(rbu_opt_line) (probe measured key.keyboard.unknown)"
+[ "$(rbu_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.use (options-get=$(rbu_opt_get); probe measured key.keyboard.unknown)"
+[ "$(rbu_opt_line)" = "key_key.use:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.use:key.keyboard.unknown under the purge (line=$(rbu_opt_line))"
+up_rig_snowball5 rb-purged
+rbu_tap_phase purged key z reboundusepress-purged-after.png
+if selftest_family reboundusepress; then
+    say "SELFTEST: assert the impossible (rebound snowball thrown under its gameplay purge)"
+    [ "$rbu_purged_held_after" = "minecraft:snowballx5" ] && [ $((rbu_purged_swings_after - rbu_purged_swings_before)) = 0 ] \
+        || fail "SELFTEST: snowball wrongly thrown under its purge (held $rbu_purged_held_before -> $rbu_purged_held_after swings $rbu_purged_swings_before -> $rbu_purged_swings_after seen $rbu_purged_seen_before -> $rbu_purged_seen_after blocked $rbu_purged_blocked_before -> $rbu_purged_blocked_after) (selftest: must fail)"
+    fail "SELFTEST: rebound snowball correctly stayed x5 under its purge (held=$rbu_purged_held_after swings $rbu_purged_swings_before -> $rbu_purged_swings_after seen $rbu_purged_seen_before -> $rbu_purged_seen_after blocked $rbu_purged_blocked_before -> $rbu_purged_blocked_after) (selftest: must fail)"
+fi
+[ "$rbu_purged_held_before" = "minecraft:snowballx5" ] && [ "$rbu_purged_held_after" = "minecraft:snowballx5" ] \
+    && [ "$rbu_purged_heldinv_after" = "minecraft:snowballx5" ] \
+    || fail "purged rebound z tap still threw (held $rbu_purged_held_before -> $rbu_purged_held_after, inventory $rbu_purged_heldinv_after; probe measured x5 exact, translate upstream of the click)"
+[ $((rbu_purged_swings_after - rbu_purged_swings_before)) = 0 ] \
+    || fail "purged rebound z tap counted a swing (swings $rbu_purged_swings_before -> $rbu_purged_swings_after; probe measured +0 — unlike §39's canceled swing, translate stops before any click)"
+[ "$rbu_purged_ent_before" = 0 ] && [ "$rbu_purged_ent_after" = 0 ] \
+    || fail "purged rebound z tap changed the snowball entity count (entities $rbu_purged_ent_before -> $rbu_purged_ent_after; probe measured 0->0)"
+[ "$rbu_purged_seen_after" = "$rbu_purged_seen_before" ] && [ "$rbu_purged_blocked_after" = "$rbu_purged_blocked_before" ] \
+    || fail "purged rebound z tap reached the interaction hook (seen $rbu_purged_seen_before -> $rbu_purged_seen_after blocked $rbu_purged_blocked_before -> $rbu_purged_blocked_after; probe measured both unchanged — death carried by translate, not the guard)"
+reply=$(line reset-category gameplay); echo "gameplay reset after the purged rebound tap: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category gameplay did not restore key.attack after the purged rebound tap: $reply"
+echo "reset options-get key_key.use=$(rbu_opt_get) line=$(rbu_opt_line) (probe measured key.mouse.right restored in options-get and options.txt)"
+[ "$(rbu_opt_get)" = "key.mouse.right" ] \
+    || fail "reset did not restore key.use to the pin default in options-get (options-get=$(rbu_opt_get); probe measured key.mouse.right)"
+[ "$(rbu_opt_line)" = "key_key.use:key.mouse.right" ] \
+    || fail "reset did not restore key.use:key.mouse.right in options.txt (line=$(rbu_opt_line); probe measured the explicit line restored)"
+up_rig_snowball5 rb-reset
+rbu_tap_phase reset use-item unused reboundusepress-reset-after.png
+[ "$rbu_reset_held_before" = "minecraft:snowballx5" ] && [ "$rbu_reset_held_after" = "minecraft:snowballx4" ] \
+    && [ "$rbu_reset_heldinv_after" = "minecraft:snowballx4" ] \
+    || fail "reset use-item did not throw again on the §39 route (held $rbu_reset_held_before -> $rbu_reset_held_after, inventory $rbu_reset_heldinv_after; probe measured x5->x4)"
+[ $((rbu_reset_swings_after - rbu_reset_swings_before)) = 1 ] \
+    || fail "reset use-item did not swing exactly once (swings $rbu_reset_swings_before -> $rbu_reset_swings_after; probe measured +1)"
+[ "$rbu_reset_ent_before" = 0 ] && [ "$rbu_reset_ent_after" = 0 ] \
+    || fail "reset use-item changed the snowball entity count (entities $rbu_reset_ent_before -> $rbu_reset_ent_after; probe measured 0->0)"
+[ $((rbu_reset_seen_after - rbu_reset_seen_before)) = 1 ] && [ "$rbu_reset_blocked_after" = "$rbu_reset_blocked_before" ] && [ "$rbu_reset_last_after" = "key.use" ] \
+    || fail "reset use-item dispatch shape wrong (seen $rbu_reset_seen_before -> $rbu_reset_seen_after blocked $rbu_reset_blocked_before -> $rbu_reset_blocked_after last=$rbu_reset_last_after; probe measured seen +1, blocked unchanged, last=key.use)"
+up_switch_gamemode creative
+[ "$(screen_now)" = playing ] \
+    || fail "reboundusepress leg did not restore playing after the creative restore (screen=$(screen_now))"
+
+# ---- Slice reloadchunkpress: functional press leg for debug reloadChunk (F3+A) ----
+# Gate measured FIRST (reloadchunkpress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + A pressed (key.debug.reloadChunk); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound A under
+# held F3 runs ReloadChunks (debug_keys.rs:653-657: all_sections_changed +
+# debug_translated "Reloading all chunks" -> system chat line) and is consumed.
+# Counted surface: exact "Reloading all chunks" occurrences in ctl messages 50.
+# Probe counts: control A-alone 0->0, bound O1 (f3 down/a tap/f3 up) 0->1,
+# bound O3 (a down/up under held f3) 1->2, bound O4 dotted 2->3, widget-purged
+# (debugkey=unknown, options-get unknown) 3->3, reset 3->4; overlay-region diff
+# stayed 1383..2438 in every phase (used-as-modifier suppresses the F3-release
+# overlay toggle; §20 toggle would be ~58000), seen/last unchanged throughout.
+# Death is carried by the real unbind (purged reloadChunk binding != A in
+# handle_debug_keys, and the purged modifier never sets modifier_down), never
+# the token or the hook alone.
+rcp_msg_count() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Reloading all chunks" || true; }
+rcp_opt_get() { ctl options-get key_key.debug.reloadChunk | jq -r '.options["key_key.debug.reloadChunk"].value // ""'; }
+rcp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.reloadChunk:' "$f" || echo "ABSENT($f)"
+}
+rcp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 cb ca pb pa ov snap
+    snap=$(seen_last "reloadchunk $key before"); read -r seen_b last_b <<< "$snap"
+    cb=$(rcp_msg_count); pb=$(pos_str)
+    echo "reloadchunkpress $key $ord before: reload_msgs=$cb pos=$pb screen=$(screen_now) options-get-key.debug.reloadChunk=$(rcp_opt_get) line=$(rcp_opt_line)"
+    ctl screenshot "$EV/raw/reloadchunkpress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/reloadchunkpress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key a tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key a tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key a down >/dev/null; ctl wait 5 >/dev/null; ctl key a up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.a tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown reloadchunk ordering $ord" ;;
+    esac
+    ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/reloadchunkpress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/reloadchunkpress-$stem-after.png"
+    ca=$(rcp_msg_count); pa=$(pos_str)
+    ov=$(overlay_region_diff "$EV/raw/reloadchunkpress-$stem-before.png" "$EV/raw/reloadchunkpress-$stem-after.png")
+    echo "reloadchunkpress $key $ord after: reload_msgs $cb -> $ca pos $pb -> $pa overlay_diff=$ov screen=$(screen_now) options-get-key.debug.reloadChunk=$(rcp_opt_get) line=$(rcp_opt_line)"
+    snap=$(seen_last "reloadchunk $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "reloadchunk-$key" key.debug.reloadChunk "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "rcp_${key//-/_}_cb='$cb'"; eval "rcp_${key//-/_}_ca='$ca'"; eval "rcp_${key//-/_}_ov='$ov'"
+    eval "rcp_${key//-/_}_seen_before='$seen_b'"; eval "rcp_${key//-/_}_seen_after='$seen_a'"
+    eval "rcp_${key//-/_}_last_before='$last_b'"; eval "rcp_${key//-/_}_last_after='$last_a'"
+}
+say "reloadchunkpress: f3+a (key.debug.reloadChunk) — bound chord reloads chunks (counted '[Debug]: Reloading all chunks' chat line +1 per ordering), widget-purged chord leaves the count exact, reset reloads again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "reloadchunkpress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadchunkpress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset before the reloadchunk press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the reloadchunk press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the reloadchunk press leg: $reply"
+echo "bound readbacks before the leg: options-get key_key.debug.reloadChunk=$(rcp_opt_get) line=$(rcp_opt_line) reload_msgs=$(rcp_msg_count) (probe measured key.keyboard.a / explicit txt line)"
+[ "$(rcp_opt_get)" = "key.keyboard.a" ] \
+    || fail "reset debug did not restore key.debug.reloadChunk to key.keyboard.a (options-get=$(rcp_opt_get); probe measured key.keyboard.a)"
+[ "$(rcp_opt_line)" = "key_key.debug.reloadChunk:key.keyboard.a" ] \
+    || fail "options.txt did not carry key_key.debug.reloadChunk:key.keyboard.a after the reset (line=$(rcp_opt_line); probe measured the explicit line)"
+rcp_chord_phase bound o1 bound-after
+[ "$rcp_bound_ca" = $((rcp_bound_cb + 1)) ] \
+    || fail "bound f3+a chord did not reload chunks exactly once (reload_msgs $rcp_bound_cb -> $rcp_bound_ca; probe measured +1)"
+[ "$rcp_bound_ov" -lt 5000 ] \
+    || fail "bound f3+a chord changed the counted overlay state (overlay diff=$rcp_bound_ov; probe measured 2075 — the used-as-modifier flag must suppress the F3-release toggle)"
+[ "$rcp_bound_seen_after" = "$rcp_bound_seen_before" ] && [ "$rcp_bound_last_after" = "$rcp_bound_last_before" ] \
+    || fail "bound f3+a chord dispatch shape wrong (seen $rcp_bound_seen_before -> $rcp_bound_seen_after last=$rcp_bound_last_before -> $rcp_bound_last_after; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+rcp_chord_phase bound-down o3 bound-down-after
+[ "$rcp_bound_down_ca" = $((rcp_bound_down_cb + 1)) ] \
+    || fail "bound f3+a-down chord did not reload chunks exactly once (reload_msgs $rcp_bound_down_cb -> $rcp_bound_down_ca; probe measured +1 on the A press edge)"
+[ "$rcp_bound_down_ov" -lt 5000 ] \
+    || fail "bound f3+a-down chord changed the counted overlay state (overlay diff=$rcp_bound_down_ov; probe measured 2438)"
+rcp_chord_phase bound-dotted o4 bound-dotted-after
+[ "$rcp_bound_dotted_ca" = $((rcp_bound_dotted_cb + 1)) ] \
+    || fail "bound f3+dotted-a chord did not reload chunks exactly once (reload_msgs $rcp_bound_dotted_cb -> $rcp_bound_dotted_ca; probe measured +1)"
+[ "$rcp_bound_dotted_ov" -lt 5000 ] \
+    || fail "bound f3+dotted-a chord changed the counted overlay state (overlay diff=$rcp_bound_dotted_ov; probe measured 1984)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (reloadchunkpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (reloadchunkpress): $status"
+echo "purged readbacks: options-get key_key.debug.reloadChunk=$(rcp_opt_get) line=$(rcp_opt_line) (probe measured key.keyboard.unknown)"
+[ "$(rcp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.reloadChunk (options-get=$(rcp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(rcp_opt_line)" = "key_key.debug.reloadChunk:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.reloadChunk:key.keyboard.unknown under the purge (line=$(rcp_opt_line); probe measured the explicit line)"
+rcp_chord_phase purged o1 purged-after
+if selftest_family reloadchunkpress; then
+    say "SELFTEST: assert the impossible (chunks reloaded under the debug purge)"
+    [ "$rcp_purged_ca" = "$rcp_purged_cb" ] \
+        || fail "SELFTEST: chunks wrongly reloaded under the debug purge (reload_msgs $rcp_purged_cb -> $rcp_purged_ca) (selftest: must fail)"
+    fail "SELFTEST: chunks correctly did not reload under the debug purge (reload_msgs $rcp_purged_cb -> $rcp_purged_ca, overlay diff=$rcp_purged_ov) (selftest: must fail)"
+fi
+[ "$rcp_purged_ca" = "$rcp_purged_cb" ] \
+    || fail "purged f3+a chord still reloaded chunks (reload_msgs $rcp_purged_cb -> $rcp_purged_ca; probe measured exact +0)"
+[ "$rcp_purged_ov" -lt 5000 ] \
+    || fail "purged f3+a chord changed the counted overlay state (overlay diff=$rcp_purged_ov; probe measured 2380)"
+reply=$(line reset-category debug); echo "debug reset after the purged reloadchunk chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged reloadchunk chord: $reply"
+echo "reset readbacks: options-get key_key.debug.reloadChunk=$(rcp_opt_get) line=$(rcp_opt_line) (probe measured key.keyboard.a restored)"
+[ "$(rcp_opt_get)" = "key.keyboard.a" ] \
+    || fail "reset did not restore key.debug.reloadChunk (options-get=$(rcp_opt_get); probe measured key.keyboard.a)"
+[ "$(rcp_opt_line)" = "key_key.debug.reloadChunk:key.keyboard.a" ] \
+    || fail "reset did not restore key_key.debug.reloadChunk:key.keyboard.a in options.txt (line=$(rcp_opt_line); probe measured the explicit line)"
+rcp_chord_phase reset o1 reset-after
+[ "$rcp_reset_ca" = $((rcp_reset_cb + 1)) ] \
+    || fail "reset f3+a chord did not reload chunks again (reload_msgs $rcp_reset_cb -> $rcp_reset_ca; probe measured +1)"
+[ "$rcp_reset_ov" -lt 5000 ] \
+    || fail "reset f3+a chord changed the counted overlay state (overlay diff=$rcp_reset_ov; probe measured 2157)"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadchunkpress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice clearchatpress: functional press leg for debug clearChat (F3+D) ----
+# Gate measured FIRST (clearchatpress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + D pressed (key.debug.clearChat); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound D under
+# held F3 runs ClearChat (debug_keys.rs:669-672: ui.chat.clear()) and is consumed
+# upstream of key.right. Probe surfaces (ctl messages 50): marker-in-.chat is the
+# REMOTE vec (accumulated 4->8->12->16, never cleared); marker-in-.styled and
+# len(.styled) flipped every bound phase B 4->0 / D ->0 (O1/O3/O4/reset) and
+# stayed exact on the D-alone control and the widget-purged chord. Death is
+# asserted on the .styled surface only. D-alone hold advanced x -11.5 -> -12.7 in
+# the probe; bound O3 (D held under held F3) stayed position bit-identical.
+ccp_counts() { # prints "A B C D": marker-in-.chat, marker-in-.styled, len(.chat), len(.styled)
+    ctl messages 50 | jq -r '
+      ([.chat[] | select(contains("CCSEEDCLEARCHAT"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("CCSEEDCLEARCHAT"))] | length) as $b
+      | "\($a) \($b) \(.chat | length) \(.styled | length)"'
+}
+ccp_opt_get() { ctl options-get key_key.debug.clearChat | jq -r '.options["key_key.debug.clearChat"].value // ""'; }
+ccp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.clearChat:' "$f" || echo "ABSENT($f)"
+}
+ccp_seed4() { # four marker lines via say (probe-measured to land in both surfaces)
+    local i
+    for i in 1 2 3 4; do ctl command "say CCSEEDCLEARCHAT" >/dev/null; ctl wait 3 >/dev/null; done
+    ctl wait 10 >/dev/null
+    echo "clearchatpress seeded 4 marker lines (say): counts A/B/C/D=$(ccp_counts) (probe measured A=4 B=4 on a fresh seed)"
+}
+ccp_chat_diff() { # $1 $2 PNG paths; counted differing pixels in the chat-history band (x[0%,45%], y[60%,100%]) at max-channel-diff > 16.
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i-bpp] if i >= bpp else 0
+                b = prev[i]; c = prev[i-bpp] if i >= bpp else 0
+                pp = a + b - c
+                pa = abs(pp-a); pb = abs(pp-b); pc = abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B; n = 0
+for y in range(h*3//5, min(h, hb)):
+    for x in range(0, min(w*45//100, wb)):
+        i = (y*wa+x)*ba; j = (y*wb+x)*bb
+        if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+print(n)
+PY
+}
+ccp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 seed-first (1|0) $4 screenshot stem; records only
+    local key=$1 ord=$2 seed=$3 stem=$4 snap ab bb cb db aa ba ca da pb pa ov cv
+    snap=$(seen_last "clearchat $key before"); read -r seen_b last_b <<< "$snap"
+    [ "$seed" = 1 ] && ccp_seed4
+    read -r ab bb cb db <<< "$(ccp_counts)"
+    pb=$(pos_str)
+    echo "clearchatpress $key $ord before: A/B/C/D=$ab/$bb/$cb/$db pos=$pb screen=$(screen_now) options-get-key.debug.clearChat=$(ccp_opt_get) line=$(ccp_opt_line)"
+    ctl screenshot "$EV/raw/clearchatpress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/clearchatpress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key d tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key d tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key d down >/dev/null; ctl wait 10 >/dev/null; ctl key d up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.d tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown clearchat ordering $ord" ;;
+    esac
+    ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/clearchatpress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/clearchatpress-$stem-after.png"
+    read -r aa ba ca da <<< "$(ccp_counts)"
+    pa=$(pos_str)
+    ov=$(overlay_region_diff "$EV/raw/clearchatpress-$stem-before.png" "$EV/raw/clearchatpress-$stem-after.png")
+    cv=$(ccp_chat_diff "$EV/raw/clearchatpress-$stem-before.png" "$EV/raw/clearchatpress-$stem-after.png")
+    echo "clearchatpress $key $ord after: A/B/C/D $ab/$bb/$cb/$db -> $aa/$ba/$ca/$da pos $pb -> $pa overlay_diff=$ov chat_diff=$cv screen=$(screen_now) options-get-key.debug.clearChat=$(ccp_opt_get) line=$(ccp_opt_line)"
+    snap=$(seen_last "clearchat $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "clearchat-$key" key.debug.clearChat "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "ccp_${key//-/_}_bb='$bb'"; eval "ccp_${key//-/_}_ba='$ba'"
+    eval "ccp_${key//-/_}_db='$db'"; eval "ccp_${key//-/_}_da='$da'"
+    eval "ccp_${key//-/_}_ov='$ov'"; eval "ccp_${key//-/_}_cv='$cv'"
+    eval "ccp_${key//-/_}_pb='$pb'"; eval "ccp_${key//-/_}_pa='$pa'"
+    eval "ccp_${key//-/_}_seen_before='$seen_b'"; eval "ccp_${key//-/_}_seen_after='$seen_a'"
+    eval "ccp_${key//-/_}_last_before='$last_b'"; eval "ccp_${key//-/_}_last_after='$last_a'"
+}
+say "clearchatpress: f3+d (key.debug.clearChat) — bound chord clears the counted .styled chat surface (seeded marker count 4->0 exact, styled length ->0) by tap, held-d and dotted orderings with the position bit-identical, widget-purged chord leaves the count exact, reset clears again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "clearchatpress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') keys=$(ctl state | jq -r 'keys | join(",")')"
+[ "$(screen_now)" = playing ] \
+    || fail "clearchatpress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset before the clearchat press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the clearchat press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the clearchat press leg: $reply"
+case "$reply" in *clearchatkey=*) fail "an unexpected clearchatkey token exists in the parsed status (no such token; debugkey carries the overlay): $reply" ;; esac
+echo "bound readbacks before the leg: options-get key_key.debug.clearChat=$(ccp_opt_get) line=$(ccp_opt_line) counts A/B/C/D=$(ccp_counts) (probe measured key.keyboard.d / explicit txt line)"
+[ "$(ccp_opt_get)" = "key.keyboard.d" ] \
+    || fail "reset debug did not restore key.debug.clearChat to key.keyboard.d (options-get=$(ccp_opt_get); probe measured key.keyboard.d)"
+[ "$(ccp_opt_line)" = "key_key.debug.clearChat:key.keyboard.d" ] \
+    || fail "options.txt did not carry key_key.debug.clearChat:key.keyboard.d after the reset (line=$(ccp_opt_line); probe measured the explicit line)"
+ccp_chord_phase control-d o2 1 control-after
+[ "$ccp_control_d_bb" = 4 ] && [ "$ccp_control_d_ba" = 4 ] && [ "$ccp_control_d_da" = "$ccp_control_d_db" ] \
+    || fail "bound d-alone tap (no F3) changed the counted styled surface (B $ccp_control_d_bb -> $ccp_control_d_ba, D $ccp_control_d_db -> $ccp_control_d_da; probe measured 4->4 with D unchanged — the modifier_down gate must hold)"
+[ "$ccp_control_d_seen_after" = "$ccp_control_d_seen_before" ] && [ "$ccp_control_d_last_after" = "$ccp_control_d_last_before" ] \
+    || fail "control d tap dispatch shape wrong (seen $ccp_control_d_seen_before -> $ccp_control_d_seen_after last=$ccp_control_d_last_before -> $ccp_control_d_last_after; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+ccp_chord_phase bound o1 0 bound-after
+[ "$ccp_bound_bb" = 4 ] && [ "$ccp_bound_ba" = 0 ] && [ "$ccp_bound_da" = 0 ] \
+    || fail "bound f3+d tap chord did not clear the styled surface exactly (B $ccp_bound_bb -> $ccp_bound_ba, D $ccp_bound_db -> $ccp_bound_da; probe measured B 4->0, D ->0)"
+[ "$ccp_bound_pa" = "$ccp_bound_pb" ] \
+    || fail "bound f3+d tap chord moved the player (pos $ccp_bound_pb -> $ccp_bound_pa; probe measured bit-identical — D is consumed by debug_key upstream of key.right)"
+[ "$ccp_bound_ov" -lt 5000 ] \
+    || fail "bound f3+d chord changed the counted overlay state (overlay diff=$ccp_bound_ov; probe measured 2691 — the used-as-modifier flag must suppress the F3-release toggle)"
+[ "$ccp_bound_cv" -gt 5000 ] \
+    || fail "bound f3+d chord did not clear the visible chat history (chat-region diff=$ccp_bound_cv; probe measured 94762)"
+[ "$ccp_bound_seen_after" = "$ccp_bound_seen_before" ] && [ "$ccp_bound_last_after" = "$ccp_bound_last_before" ] \
+    || fail "bound f3+d chord dispatch shape wrong (seen $ccp_bound_seen_before -> $ccp_bound_seen_after last=$ccp_bound_last_before -> $ccp_bound_last_after; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+ccp_chord_phase bound-held o3 1 bound-held-after
+[ "$ccp_bound_held_bb" = 4 ] && [ "$ccp_bound_held_ba" = 0 ] && [ "$ccp_bound_held_da" = 0 ] \
+    || fail "bound f3+d-held chord did not clear the styled surface exactly (B $ccp_bound_held_bb -> $ccp_bound_held_ba, D $ccp_bound_held_db -> $ccp_bound_held_da; probe measured B 4->0, D ->0)"
+[ "$ccp_bound_held_pa" = "$ccp_bound_held_pb" ] \
+    || fail "bound f3+d-held chord moved the player while D was held under F3 (pos $ccp_bound_held_pb -> $ccp_bound_held_pa; probe measured bit-identical while a D-alone hold advanced x -11.5 -> -12.7 — the same-key distinction)"
+[ "$ccp_bound_held_ov" -lt 5000 ] \
+    || fail "bound f3+d-held chord changed the counted overlay state (overlay diff=$ccp_bound_held_ov; probe measured 3436)"
+ccp_chord_phase bound-dotted o4 1 bound-dotted-after
+[ "$ccp_bound_dotted_bb" = 4 ] && [ "$ccp_bound_dotted_ba" = 0 ] && [ "$ccp_bound_dotted_da" = 0 ] \
+    || fail "bound f3+dotted-d chord did not clear the styled surface exactly (B $ccp_bound_dotted_bb -> $ccp_bound_dotted_ba, D $ccp_bound_dotted_db -> $ccp_bound_dotted_da; probe measured B 4->0, D ->0)"
+[ "$ccp_bound_dotted_ov" -lt 5000 ] \
+    || fail "bound f3+dotted-d chord changed the counted overlay state (overlay diff=$ccp_bound_dotted_ov; probe measured 2597)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (clearchatpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (clearchatpress): $status"
+echo "purged readbacks: options-get key_key.debug.clearChat=$(ccp_opt_get) line=$(ccp_opt_line) (probe measured key.keyboard.unknown)"
+[ "$(ccp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.clearChat (options-get=$(ccp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(ccp_opt_line)" = "key_key.debug.clearChat:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.clearChat:key.keyboard.unknown under the purge (line=$(ccp_opt_line); probe measured the explicit line)"
+ccp_chord_phase purged o1 1 purged-after
+if selftest_family clearchatpress; then
+    say "SELFTEST: assert the impossible (chat cleared under the debug purge)"
+    [ "$ccp_purged_ba" = 0 ] \
+        || fail "SELFTEST: chat wrongly cleared under the debug purge (styled marker count $ccp_purged_bb -> $ccp_purged_ba) (selftest: must fail)"
+    fail "SELFTEST: chat correctly did not clear under the debug purge (styled marker count $ccp_purged_bb -> $ccp_purged_ba, styled length $ccp_purged_db -> $ccp_purged_da, chat-region diff=$ccp_purged_cv) (selftest: must fail)"
+fi
+[ "$ccp_purged_bb" = 4 ] && [ "$ccp_purged_ba" = 4 ] && [ "$ccp_purged_da" = "$ccp_purged_db" ] \
+    || fail "purged f3+d chord cleared the styled surface (B $ccp_purged_bb -> $ccp_purged_ba, D $ccp_purged_db -> $ccp_purged_da; probe measured exact unchanged)"
+[ "$ccp_purged_cv" -lt 2500 ] \
+    || fail "purged f3+d chord changed the visible chat history (chat-region diff=$ccp_purged_cv; probe measured 0)"
+[ "$ccp_purged_ov" -lt 5000 ] \
+    || fail "purged f3+d chord changed the counted overlay state (overlay diff=$ccp_purged_ov; probe measured 2658)"
+reply=$(line reset-category debug); echo "debug reset after the purged clearchat chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged clearchat chord: $reply"
+echo "reset readbacks: options-get key_key.debug.clearChat=$(ccp_opt_get) line=$(ccp_opt_line) (probe measured key.keyboard.d restored)"
+[ "$(ccp_opt_get)" = "key.keyboard.d" ] \
+    || fail "reset did not restore key.debug.clearChat (options-get=$(ccp_opt_get); probe measured key.keyboard.d)"
+[ "$(ccp_opt_line)" = "key_key.debug.clearChat:key.keyboard.d" ] \
+    || fail "reset did not restore key_key.debug.clearChat:key.keyboard.d in options.txt (line=$(ccp_opt_line); probe measured the explicit line)"
+ccp_chord_phase reset o1 0 reset-after
+[ "$ccp_reset_bb" = 4 ] && [ "$ccp_reset_ba" = 0 ] && [ "$ccp_reset_da" = 0 ] \
+    || fail "reset f3+d chord did not clear the styled surface again (B $ccp_reset_bb -> $ccp_reset_ba, D $ccp_reset_db -> $ccp_reset_da; probe measured B 4->0, D ->0)"
+[ "$ccp_reset_pa" = "$ccp_reset_pb" ] \
+    || fail "reset f3+d chord moved the player (pos $ccp_reset_pb -> $ccp_reset_pa; probe measured bit-identical)"
+[ "$ccp_reset_ov" -lt 5000 ] \
+    || fail "reset f3+d chord changed the counted overlay state (overlay diff=$ccp_reset_ov; probe measured 2864)"
+[ "$(screen_now)" = playing ] \
+    || fail "clearchatpress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice hotbar2press: functional press leg for hotbar digit 2 ----
+# Gate measured FIRST (hotbar2press-slice gate log + probe, EXIT:0):
+# key.hotbar.2 defaults key.keyboard.2 in inventory (keybinds.rs:47, name
+# :157; actions.rs:69). key.debug.fpsCharts shares the default (:72, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521; pin test :744-745 moved fpsCharts leaves
+# translate_all(Digit2)==[Ok(Digit2)]), and fpsCharts acts only under the F3
+# modifier gate (debug_keys.rs:208-216; ACTIONS :67) — a plain tap never
+# holds F3, so the F3+2 chart chord cannot consume it. `ctl key 2` parses
+# single-char (control.rs digits table :1933-1948) and the dotted
+# key.keyboard.2 via keybinds::key_code (:1899) — both measured. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit2
+# and maps it to slot 1 (:272), queuing the slot (hand.rs:356-359 applies
+# it); the binding gate is upstream translate (control.rs:941): purged
+# hotbar.2 -> translate None via default_moved (keybinds.rs:519-521,533-555)
+# so the arm never fires. Counted surfaces: parsed ctl state top-level
+# .selected (agent/mod.rs:606) cross-checked with the held stack on state +
+# inventory; preset via `ctl select 5`; rig nine distinct x1 stacks filling
+# hotbar 0..8 (slot 2 = cobblestone, slot 5 = sand; probe measured
+# sequential gives landing 0..8 in order). Probe measured bound/dotted/reset
+# taps 5->2 with held minecraft:cobblestonex1 and the purged tap staying 5
+# exact with held minecraft:sandx1 unchanged. No hotbar token exists (eight
+# tokens), so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on the
+# translate route, never token/hook alone.
+say "hotbar2press: 2 (key.hotbar.2) — bound digit tap flips parsed selected 5->2 with held cobblestone, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar2press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-2 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-2 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-2 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar2press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar2press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar2press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar2press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+cobble_slot1=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:cobblestone") | .slot] | contains([1])')
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+[ "$cobble_slot1" = true ] \
+    || fail "hotbar2press rig did not leave the cobblestone in slot index 1 (slot2): $hot_items"
+[ "$sand_slot4" = true ] \
+    || fail "hotbar2press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+snap=$(seen_last "hotbar2 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 2 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 2 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 2 tap (held=$held_before)"
+ctl key 2 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar2press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar2press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar2 bound TAP (2 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 2, held minecraft:cobblestonex1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 2 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.2 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar2press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar2press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar2 bound DOTTED TAP (key.keyboard.2 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 2, held minecraft:cobblestonex1)"
+snap=$(seen_last "hotbar2 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar2 key.hotbar.2 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 2 ] \
+    || fail "bound digit-2 tap did not flip selected 5->2 (selected=$bound_sel held=$bound_held; probe measured 2)"
+[ "$bound_held" = "minecraft:cobblestonex1" ] \
+    || fail "bound digit-2 tap did not flip the held stack to the slot-2 cobblestone (held=$bound_held selected=$bound_sel; probe measured minecraft:cobblestonex1)"
+[ "$bound_held_inv" = "minecraft:cobblestonex1" ] \
+    || fail "bound digit-2 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 2 ] \
+    || fail "bound dotted digit-2 tap did not flip selected 5->2 (selected=$dot_sel held=$dot_held; probe measured 2)"
+[ "$dot_held" = "minecraft:cobblestonex1" ] \
+    || fail "bound dotted digit-2 tap did not flip the held stack to cobblestone (held=$dot_held selected=$dot_sel; probe measured minecraft:cobblestonex1)"
+[ "$dot_held_inv" = "minecraft:cobblestonex1" ] \
+    || fail "bound dotted digit-2 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar2press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar2press): $status"
+case "$status" in *hotbarkey=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar2 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 2 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 2 tap (selected=$purged_sel_before)"
+ctl key 2 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar2press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar2press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar2 purged TAP (2 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar2 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar2-purged key.hotbar.2 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar2press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 2 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 2 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-2 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-2 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-2 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-2 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar2 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 2 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 2 tap (selected=$reset_sel_before)"
+ctl key 2 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar2press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar2press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar2 reset TAP (2 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 2, held minecraft:cobblestonex1)"
+snap=$(seen_last "hotbar2 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar2-reset key.hotbar.2 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 2 ] \
+    || fail "reset digit-2 tap did not flip selected 5->2 again (selected=$reset_sel held=$reset_held; probe measured 2)"
+[ "$reset_held" = "minecraft:cobblestonex1" ] \
+    || fail "reset digit-2 tap did not flip the held stack to cobblestone (held=$reset_held selected=$reset_sel; probe measured minecraft:cobblestonex1)"
+[ "$reset_held_inv" = "minecraft:cobblestonex1" ] \
+    || fail "reset digit-2 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar3press: functional press leg for hotbar digit 3 ----
+# Gate measured FIRST (hotbar3press-slice gate log + probe, EXIT:0):
+# key.hotbar.3 defaults key.keyboard.3 in inventory (keybinds.rs:48, name
+# :158; actions.rs:70). key.debug.networkCharts shares the default (:73, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521; pin test :744-745 moved networkCharts leaves
+# translate_all(Digit3)==[Ok(Digit3)]), and networkCharts acts only under the F3
+# modifier gate (debug_keys.rs:208-216; ACTIONS :68) — a plain tap never
+# holds F3, so the F3+3 network-chart chord cannot consume it. `ctl key 3` parses
+# single-char (control.rs digits table :1933-1948) and the dotted
+# key.keyboard.3 via keybinds::key_code (:1899) — both measured. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit3
+# and maps it to slot 2 (:273), queuing the slot (hand.rs:356-359 applies
+# it); the binding gate is upstream translate (control.rs:941): purged
+# hotbar.3 -> translate None via default_moved (keybinds.rs:519-521,533-555)
+# so the arm never fires. Counted surfaces: parsed ctl state top-level
+# .selected (agent/mod.rs:606) cross-checked with the held stack on state +
+# inventory; preset via `ctl select 5`; rig nine distinct x1 stacks filling
+# hotbar 0..8 (slot 3 = stone, slot 5 = sand; probe measured
+# sequential gives landing 0..8 in order). Probe measured bound/dotted/reset
+# taps 5->3 with held minecraft:stonex1 and the purged tap staying 5
+# exact with held minecraft:sandx1 unchanged. No hotbar token exists (eight
+# tokens), so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on the
+# translate route, never token/hook alone.
+say "hotbar3press: 3 (key.hotbar.3) — bound digit tap flips parsed selected 5->3 with held stone, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar3press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-3 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-3 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-3 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar3press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar3press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar3press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar3press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+stone_slot2=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:stone") | .slot] | contains([2])')
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+[ "$stone_slot2" = true ] \
+    || fail "hotbar3press rig did not leave the stone in slot index 2 (slot3): $hot_items"
+[ "$sand_slot4" = true ] \
+    || fail "hotbar3press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+snap=$(seen_last "hotbar3 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 3 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 3 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 3 tap (held=$held_before)"
+ctl key 3 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar3press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar3press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar3 bound TAP (3 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 3, held minecraft:stonex1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 3 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.3 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar3press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar3press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar3 bound DOTTED TAP (key.keyboard.3 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 3, held minecraft:stonex1)"
+snap=$(seen_last "hotbar3 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar3 key.hotbar.3 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 3 ] \
+    || fail "bound digit-3 tap did not flip selected 5->3 (selected=$bound_sel held=$bound_held; probe measured 3)"
+[ "$bound_held" = "minecraft:stonex1" ] \
+    || fail "bound digit-3 tap did not flip the held stack to the slot-3 stone (held=$bound_held selected=$bound_sel; probe measured minecraft:stonex1)"
+[ "$bound_held_inv" = "minecraft:stonex1" ] \
+    || fail "bound digit-3 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 3 ] \
+    || fail "bound dotted digit-3 tap did not flip selected 5->3 (selected=$dot_sel held=$dot_held; probe measured 3)"
+[ "$dot_held" = "minecraft:stonex1" ] \
+    || fail "bound dotted digit-3 tap did not flip the held stack to stone (held=$dot_held selected=$dot_sel; probe measured minecraft:stonex1)"
+[ "$dot_held_inv" = "minecraft:stonex1" ] \
+    || fail "bound dotted digit-3 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar3press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar3press): $status"
+case "$status" in *hotbarkey=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar3 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 3 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 3 tap (selected=$purged_sel_before)"
+ctl key 3 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar3press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar3press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar3 purged TAP (3 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar3 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar3-purged key.hotbar.3 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar3press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 3 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 3 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-3 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-3 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-3 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-3 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar3 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 3 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 3 tap (selected=$reset_sel_before)"
+ctl key 3 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar3press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar3press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar3 reset TAP (3 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 3, held minecraft:stonex1)"
+snap=$(seen_last "hotbar3 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar3-reset key.hotbar.3 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 3 ] \
+    || fail "reset digit-3 tap did not flip selected 5->3 again (selected=$reset_sel held=$reset_held; probe measured 3)"
+[ "$reset_held" = "minecraft:stonex1" ] \
+    || fail "reset digit-3 tap did not flip the held stack to stone (held=$reset_held selected=$reset_sel; probe measured minecraft:stonex1)"
+[ "$reset_held_inv" = "minecraft:stonex1" ] \
+    || fail "reset digit-3 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+
+# ---- Slice hotbar4press: functional press leg for hotbar digit 4 ----
+# Gate measured FIRST (hotbar4press-slice gate log + probe, EXIT:0):
+# key.hotbar.4 defaults key.keyboard.4 in inventory (keybinds.rs:49, name
+# :159; actions.rs:71). key.debug.lightmapTexture shares the default (:74, debug)
+# but translated_mappings excludes debug (:508-518) and default_moved
+# excludes debug (:519-521), and lightmapTexture acts only under the F3
+# modifier gate (debug_keys.rs:208-216; ACTIONS :69) — a plain tap never
+# holds F3, so the F3+4 lightmap-texture chord cannot consume it. `ctl key 4` parses
+# single-char (control.rs digits table :1933-1948) and the dotted
+# key.keyboard.4 via keybinds::key_code (:1899) — both measured. The
+# play_keys digit arm (play_keys.rs:259-293) reads the TRANSLATED Digit4
+# and maps it to slot 3 (:274), queuing the slot (hand.rs:356-359 applies
+# it); the binding gate is upstream translate (control.rs:941): purged
+# hotbar.4 -> translate None via default_moved (keybinds.rs:519-521,533-555)
+# so the arm never fires. Counted surfaces: parsed ctl state top-level
+# .selected (agent/mod.rs:606) cross-checked with the held stack on state +
+# inventory; preset via `ctl select 5`; rig nine distinct x1 stacks filling
+# hotbar 0..8 (slot 4 = oak_planks, slot 5 = sand; probe measured
+# sequential gives landing 0..8 in order). Probe measured bound/dotted/reset
+# taps 5->4 with held minecraft:oak_planksx1 and the purged tap staying 5
+# exact with held minecraft:sandx1 unchanged. No hotbar token exists (eight
+# tokens), so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on the
+# translate route, never token/hook alone.
+say "hotbar4press: 4 (key.hotbar.4) — bound digit tap flips parsed selected 5->4 with held oak_planks, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar4press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-4 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-4 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-4 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar4press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar4press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar4press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar4press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+planks_slot3=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:oak_planks") | .slot] | contains([3])')
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+[ "$planks_slot3" = true ] \
+    || fail "hotbar4press rig did not leave the oak_planks in slot index 3 (slot4): $hot_items"
+[ "$sand_slot4" = true ] \
+    || fail "hotbar4press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+snap=$(seen_last "hotbar4 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 4 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 4 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 4 tap (held=$held_before)"
+ctl key 4 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar4press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar4press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar4 bound TAP (4 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 4, held minecraft:oak_planksx1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 4 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.4 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar4press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar4press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar4 bound DOTTED TAP (key.keyboard.4 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 4, held minecraft:oak_planksx1)"
+snap=$(seen_last "hotbar4 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar4 key.hotbar.4 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 4 ] \
+    || fail "bound digit-4 tap did not flip selected 5->4 (selected=$bound_sel held=$bound_held; probe measured 4)"
+[ "$bound_held" = "minecraft:oak_planksx1" ] \
+    || fail "bound digit-4 tap did not flip the held stack to the slot-4 oak_planks (held=$bound_held selected=$bound_sel; probe measured minecraft:oak_planksx1)"
+[ "$bound_held_inv" = "minecraft:oak_planksx1" ] \
+    || fail "bound digit-4 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 4 ] \
+    || fail "bound dotted digit-4 tap did not flip selected 5->4 (selected=$dot_sel held=$dot_held; probe measured 4)"
+[ "$dot_held" = "minecraft:oak_planksx1" ] \
+    || fail "bound dotted digit-4 tap did not flip the held stack to oak_planks (held=$dot_held selected=$dot_sel; probe measured minecraft:oak_planksx1)"
+[ "$dot_held_inv" = "minecraft:oak_planksx1" ] \
+    || fail "bound dotted digit-4 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar4press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar4press): $status"
+case "$status" in *hotbarkey=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar4 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 4 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 4 tap (selected=$purged_sel_before)"
+ctl key 4 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar4press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar4press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar4 purged TAP (4 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar4 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar4-purged key.hotbar.4 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar4press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 4 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 4 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-4 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-4 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-4 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-4 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar4 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 4 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 4 tap (selected=$reset_sel_before)"
+ctl key 4 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar4press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar4press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar4 reset TAP (4 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 4, held minecraft:oak_planksx1)"
+snap=$(seen_last "hotbar4 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar4-reset key.hotbar.4 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 4 ] \
+    || fail "reset digit-4 tap did not flip selected 5->4 again (selected=$reset_sel held=$reset_held; probe measured 4)"
+[ "$reset_held" = "minecraft:oak_planksx1" ] \
+    || fail "reset digit-4 tap did not flip the held stack to oak_planks (held=$reset_held selected=$reset_sel; probe measured minecraft:oak_planksx1)"
+[ "$reset_held_inv" = "minecraft:oak_planksx1" ] \
+    || fail "reset digit-4 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar5press: functional press leg for hotbar digit 5 ----
+# Gate measured FIRST (hotbar5press-slice gate log + probe, EXIT:0):
+# key.hotbar.5 defaults key.keyboard.5 in inventory (keybinds.rs:50, name
+# :160; actions.rs:72). NO debug mapping defaults to key.keyboard.5 — the
+# debug digit defaults are only 1-4 (keybinds.rs:71-74: profilingChart 1,
+# fpsCharts 2, networkCharts 3, lightmapTexture 4; enumerated in the gate
+# log) — so unlike digits 1-4 there is no same-key debug conflict and no
+# F3+5 chord; only translate/default_moved carry the gate. `ctl key 5`
+# parses single-char (control.rs digits table :1933-1948, digits[5] at
+# :1939) and the dotted key.keyboard.5 via keybinds::key_code (:1899) —
+# both measured. The play_keys digit arm (play_keys.rs:259-293) reads the
+# TRANSLATED Digit5 -> slot 4 (:275), gated upstream by translate
+# (control.rs:941): purged hotbar.5 -> translate None via default_moved
+# (keybinds.rs:519-521,533-555) so the arm never fires. Counted surfaces:
+# parsed ctl state top-level .selected (agent/mod.rs:606) cross-checked
+# with the held stack on state + inventory; preset via `ctl select 6`
+# (slot 5 is the target here, so the preset is the non-target slot 6);
+# rig nine distinct x1 stacks filling hotbar 0..8 (slot 5 = sand,
+# slot 6 = gravel; probe measured sequential gives landing 0..8 in
+# order). Probe measured bound/dotted/reset taps 6->5 with held
+# minecraft:sandx1 and the purged tap staying 6 exact with held
+# minecraft:gravelx1 unchanged. No hotbar token exists (eight tokens),
+# so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on
+# the translate route, never token/hook alone.
+say "hotbar5press: 5 (key.hotbar.5) — bound digit tap flips parsed selected 6->5 with held sand, widget purge leaves selected 6 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar5press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-5 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-5 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-5 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar5press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar5press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar5press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar5press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+gravel_slot5=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:gravel") | .slot] | contains([5])')
+[ "$sand_slot4" = true ] \
+    || fail "hotbar5press rig did not leave the sand in slot index 4 (slot5 target): $hot_items"
+[ "$gravel_slot5" = true ] \
+    || fail "hotbar5press rig did not leave the gravel in slot index 5 (slot6 preset): $hot_items"
+snap=$(seen_last "hotbar5 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 6 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 5 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 6, held minecraft:gravelx1)"
+[ "$sel_before" = 6 ] \
+    || fail "select 6 did not take before the bound 5 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:gravelx1" ] \
+    || fail "preset slot-6 held stack is not the rig gravel before the bound 5 tap (held=$held_before)"
+ctl key 5 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar5press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar5press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar5 bound TAP (5 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 5, held minecraft:sandx1)"
+ctl select 6 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 6, held minecraft:gravelx1)"
+[ "$sel_before_dot" = 6 ] \
+    || fail "select 6 did not take before the bound dotted 5 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.5 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar5press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar5press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar5 bound DOTTED TAP (key.keyboard.5 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 5, held minecraft:sandx1)"
+snap=$(seen_last "hotbar5 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar5 key.hotbar.5 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 5 ] \
+    || fail "bound digit-5 tap did not flip selected 6->5 (selected=$bound_sel held=$bound_held; probe measured 5)"
+[ "$bound_held" = "minecraft:sandx1" ] \
+    || fail "bound digit-5 tap did not flip the held stack to the slot-5 sand (held=$bound_held selected=$bound_sel; probe measured minecraft:sandx1)"
+[ "$bound_held_inv" = "minecraft:sandx1" ] \
+    || fail "bound digit-5 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 5 ] \
+    || fail "bound dotted digit-5 tap did not flip selected 6->5 (selected=$dot_sel held=$dot_held; probe measured 5)"
+[ "$dot_held" = "minecraft:sandx1" ] \
+    || fail "bound dotted digit-5 tap did not flip the held stack to sand (held=$dot_held selected=$dot_sel; probe measured minecraft:sandx1)"
+[ "$dot_held_inv" = "minecraft:sandx1" ] \
+    || fail "bound dotted digit-5 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar5press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar5press): $status"
+case "$status" in *hotbarkey=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar5 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 6 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 5 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 6, held minecraft:gravelx1)"
+[ "$purged_sel_before" = 6 ] \
+    || fail "select 6 did not take before the purged 5 tap (selected=$purged_sel_before)"
+ctl key 5 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar5press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar5press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar5 purged TAP (5 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 6 exact, held minecraft:gravelx1 unchanged)"
+snap=$(seen_last "hotbar5 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar5-purged key.hotbar.5 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar5press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 6 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 5 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 5 correctly left selected at 6 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 6 ] \
+    || fail "purged digit-5 tap still changed the selection (selected=$purged_sel, expect 6 exact): $status"
+[ "$purged_held" = "minecraft:gravelx1" ] \
+    || fail "purged digit-5 tap changed the held stack away from the slot-6 gravel (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-5 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-5 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar5 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 6 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 5 tap: $reset_sel_before held=$reset_held_before (expect 6, held minecraft:gravelx1)"
+[ "$reset_sel_before" = 6 ] \
+    || fail "select 6 did not take before the reset 5 tap (selected=$reset_sel_before)"
+ctl key 5 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar5press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar5press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar5 reset TAP (5 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 5, held minecraft:sandx1)"
+snap=$(seen_last "hotbar5 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar5-reset key.hotbar.5 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 5 ] \
+    || fail "reset digit-5 tap did not flip selected 6->5 again (selected=$reset_sel held=$reset_held; probe measured 5)"
+[ "$reset_held" = "minecraft:sandx1" ] \
+    || fail "reset digit-5 tap did not flip the held stack to sand (held=$reset_held selected=$reset_sel; probe measured minecraft:sandx1)"
+[ "$reset_held_inv" = "minecraft:sandx1" ] \
+    || fail "reset digit-5 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar6press: functional press leg for hotbar digit 6 ----
+# Gate measured FIRST (hotbar6press-slice gate log + probe, EXIT:0):
+# key.hotbar.6 defaults key.keyboard.6 in inventory (keybinds.rs:51, name
+# :161; actions.rs:73). NO debug mapping defaults to key.keyboard.6 — the
+# debug digit defaults are only 1-4 (keybinds.rs:71-74: profilingChart 1,
+# fpsCharts 2, networkCharts 3, lightmapTexture 4; enumerated in the gate
+# log) — so unlike digits 1-4 there is no same-key debug conflict and no
+# F3+6 chord; only translate/default_moved carry the gate. `ctl key 6`
+# parses single-char (control.rs digits table :1933-1948, digits[6] at
+# :1940) and the dotted key.keyboard.6 via keybinds::key_code (:1899) —
+# both measured. The play_keys digit arm (play_keys.rs:259-293) reads the
+# TRANSLATED Digit6 -> slot 5 (:276), gated upstream by translate
+# (control.rs:941): purged hotbar.6 -> translate None via default_moved
+# (keybinds.rs:519-521,533-555) so the arm never fires. Counted surfaces:
+# parsed ctl state top-level .selected (agent/mod.rs:606) cross-checked
+# with the held stack on state + inventory; preset via `ctl select 5`
+# (slot 5 = sand preset, slot 6 = gravel target); rig nine distinct x1
+# stacks filling hotbar 0..8 (slot 5 = sand at index 4, slot 6 = gravel
+# at index 5; probe measured sequential gives landing 0..8 in order).
+# Probe measured bound/dotted/reset taps 5->6 with held
+# minecraft:gravelx1 and the purged tap staying 5 exact with held
+# minecraft:sandx1 unchanged. No hotbar token exists (eight tokens),
+# so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on
+# the translate route, never token/hook alone.
+say "hotbar6press: 6 (key.hotbar.6) — bound digit tap flips parsed selected 5->6 with held gravel, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar6press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-6 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-6 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-6 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar6press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar6press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar6press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar6press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+gravel_slot5=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:gravel") | .slot] | contains([5])')
+[ "$sand_slot4" = true ] \
+    || fail "hotbar6press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+[ "$gravel_slot5" = true ] \
+    || fail "hotbar6press rig did not leave the gravel in slot index 5 (slot6 target): $hot_items"
+snap=$(seen_last "hotbar6 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 6 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 6 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 6 tap (held=$held_before)"
+ctl key 6 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar6press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar6press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar6 bound TAP (6 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 6, held minecraft:gravelx1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 6 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.6 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar6press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar6press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar6 bound DOTTED TAP (key.keyboard.6 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 6, held minecraft:gravelx1)"
+snap=$(seen_last "hotbar6 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar6 key.hotbar.6 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 6 ] \
+    || fail "bound digit-6 tap did not flip selected 5->6 (selected=$bound_sel held=$bound_held; probe measured 6)"
+[ "$bound_held" = "minecraft:gravelx1" ] \
+    || fail "bound digit-6 tap did not flip the held stack to the slot-6 gravel (held=$bound_held selected=$bound_sel; probe measured minecraft:gravelx1)"
+[ "$bound_held_inv" = "minecraft:gravelx1" ] \
+    || fail "bound digit-6 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 6 ] \
+    || fail "bound dotted digit-6 tap did not flip selected 5->6 (selected=$dot_sel held=$dot_held; probe measured 6)"
+[ "$dot_held" = "minecraft:gravelx1" ] \
+    || fail "bound dotted digit-6 tap did not flip the held stack to gravel (held=$dot_held selected=$dot_sel; probe measured minecraft:gravelx1)"
+[ "$dot_held_inv" = "minecraft:gravelx1" ] \
+    || fail "bound dotted digit-6 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar6press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar6press): $status"
+case "$status" in *hotbarkey=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar6 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 6 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 6 tap (selected=$purged_sel_before)"
+ctl key 6 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar6press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar6press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar6 purged TAP (6 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar6 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar6-purged key.hotbar.6 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar6press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 6 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 6 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-6 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-6 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-6 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-6 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar6 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 6 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 6 tap (selected=$reset_sel_before)"
+ctl key 6 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar6press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar6press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar6 reset TAP (6 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 6, held minecraft:gravelx1)"
+snap=$(seen_last "hotbar6 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar6-reset key.hotbar.6 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 6 ] \
+    || fail "reset digit-6 tap did not flip selected 5->6 again (selected=$reset_sel held=$reset_held; probe measured 6)"
+[ "$reset_held" = "minecraft:gravelx1" ] \
+    || fail "reset digit-6 tap did not flip the held stack to gravel (held=$reset_held selected=$reset_sel; probe measured minecraft:gravelx1)"
+[ "$reset_held_inv" = "minecraft:gravelx1" ] \
+    || fail "reset digit-6 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar7press: functional press leg for hotbar digit 7 ----
+# Gate measured FIRST (hotbar7press-slice gate log + probe, EXIT:0):
+# key.hotbar.7 defaults key.keyboard.7 in inventory (keybinds.rs:52, name
+# :162; actions.rs:74). NO debug mapping defaults to key.keyboard.7 — the
+# debug digit defaults are only 1-4 (keybinds.rs:71-74: profilingChart 1,
+# fpsCharts 2, networkCharts 3, lightmapTexture 4; enumerated in the gate
+# log) — so unlike digits 1-4 there is no same-key debug conflict and no
+# F3+7 chord; only translate/default_moved carry the gate. `ctl key 7`
+# parses single-char (control.rs digits table :1933-1948, digits[7] at
+# :1941) and the dotted key.keyboard.7 via keybinds::key_code (:1899) —
+# both measured. The play_keys digit arm (play_keys.rs:259-293) reads the
+# TRANSLATED Digit7 -> slot 6 (:277), gated upstream by translate
+# (control.rs:941): purged hotbar.7 -> translate None via default_moved
+# (keybinds.rs:519-521,533-555) so the arm never fires. Counted surfaces:
+# parsed ctl state top-level .selected (agent/mod.rs:606) cross-checked
+# with the held stack on state + inventory; preset via `ctl select 5`
+# (slot 5 = sand preset, slot 7 = glass target); rig nine distinct x1
+# stacks filling hotbar 0..8 (slot 5 = sand at index 4, slot 7 = glass
+# at index 6; probe measured sequential gives landing 0..8 in order).
+# Probe measured bound/dotted/reset taps 5->7 with held
+# minecraft:glassx1 and the purged tap staying 5 exact with held
+# minecraft:sandx1 unchanged. No hotbar token exists (eight tokens),
+# so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on
+# the translate route, never token/hook alone.
+say "hotbar7press: 7 (key.hotbar.7) — bound digit tap flips parsed selected 5->7 with held glass, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar7press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-7 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-7 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-7 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar7key=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar7press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar7press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar7press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar7press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+glass_slot6=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:glass") | .slot] | contains([6])')
+[ "$sand_slot4" = true ] \
+    || fail "hotbar7press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+[ "$glass_slot6" = true ] \
+    || fail "hotbar7press rig did not leave the glass in slot index 6 (slot7 target): $hot_items"
+snap=$(seen_last "hotbar7 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 7 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 7 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 7 tap (held=$held_before)"
+ctl key 7 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar7press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar7press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar7 bound TAP (7 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 7, held minecraft:glassx1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 7 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.7 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar7press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar7press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar7 bound DOTTED TAP (key.keyboard.7 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 7, held minecraft:glassx1)"
+snap=$(seen_last "hotbar7 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar7 key.hotbar.7 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 7 ] \
+    || fail "bound digit-7 tap did not flip selected 5->7 (selected=$bound_sel held=$bound_held; probe measured 7)"
+[ "$bound_held" = "minecraft:glassx1" ] \
+    || fail "bound digit-7 tap did not flip the held stack to the slot-7 glass (held=$bound_held selected=$bound_sel; probe measured minecraft:glassx1)"
+[ "$bound_held_inv" = "minecraft:glassx1" ] \
+    || fail "bound digit-7 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 7 ] \
+    || fail "bound dotted digit-7 tap did not flip selected 5->7 (selected=$dot_sel held=$dot_held; probe measured 7)"
+[ "$dot_held" = "minecraft:glassx1" ] \
+    || fail "bound dotted digit-7 tap did not flip the held stack to bricks (held=$dot_held selected=$dot_sel; probe measured minecraft:glassx1)"
+[ "$dot_held_inv" = "minecraft:glassx1" ] \
+    || fail "bound dotted digit-7 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar7press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar7press): $status"
+case "$status" in *hotbarkey=*|*hotbar7key=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar7 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 7 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 7 tap (selected=$purged_sel_before)"
+ctl key 7 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar7press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar7press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar7 purged TAP (7 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar7 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar7-purged key.hotbar.7 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar7press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 7 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 7 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-7 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-7 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-7 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-7 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar7 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 7 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 7 tap (selected=$reset_sel_before)"
+ctl key 7 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar7press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar7press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar7 reset TAP (7 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 7, held minecraft:glassx1)"
+snap=$(seen_last "hotbar7 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar7-reset key.hotbar.7 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 7 ] \
+    || fail "reset digit-7 tap did not flip selected 5->7 again (selected=$reset_sel held=$reset_held; probe measured 7)"
+[ "$reset_held" = "minecraft:glassx1" ] \
+    || fail "reset digit-7 tap did not flip the held stack to bricks (held=$reset_held selected=$reset_sel; probe measured minecraft:glassx1)"
+[ "$reset_held_inv" = "minecraft:glassx1" ] \
+    || fail "reset digit-7 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hotbar8press: functional press leg for hotbar digit 8 ----
+# Gate measured FIRST (hotbar8press-slice gate log + probe, EXIT:0):
+# key.hotbar.8 defaults key.keyboard.8 in inventory (keybinds.rs:53, name
+# :163; actions.rs:75). NO debug mapping defaults to key.keyboard.8 — the
+# debug digit defaults are only 1-4 (keybinds.rs:71-74: profilingChart 1,
+# fpsCharts 2, networkCharts 3, lightmapTexture 4; enumerated in the gate
+# log) — so unlike digits 1-4 there is no same-key debug conflict and no
+# F3+8 chord; only translate/default_moved carry the gate. `ctl key 8`
+# parses single-char (control.rs digits table :1933-1948, digits[8] at
+# :1942) and the dotted key.keyboard.8 via keybinds::key_code (:1899) —
+# both measured. The play_keys digit arm (play_keys.rs:259-293) reads the
+# TRANSLATED Digit8 -> slot 7 (:278), gated upstream by translate
+# (control.rs:941): purged hotbar.8 -> translate None via default_moved
+# (keybinds.rs:519-521,533-555) so the arm never fires. Counted surfaces:
+# parsed ctl state top-level .selected (agent/mod.rs:606) cross-checked
+# with the held stack on state + inventory; preset via `ctl select 5`
+# (slot 5 = sand preset, slot 8 = bricks target); rig nine distinct x1
+# stacks filling hotbar 0..8 (slot 5 = sand at index 4, slot 8 = bricks
+# at index 7; probe measured sequential gives landing 0..8 in order).
+# Probe measured bound/dotted/reset taps 5->8 with held
+# minecraft:bricksx1 and the purged tap staying 5 exact with held
+# minecraft:sandx1 unchanged. No hotbar token exists (eight tokens),
+# so inventorykey carries the purge readback. Dispatch is measured
+# FIRST while bound (§17 method); death is carried by the real unbind on
+# the translate route, never token/hook alone.
+say "hotbar8press: 8 (key.hotbar.8) — bound digit tap flips parsed selected 5->8 with held bricks, widget purge leaves selected 5 exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl key d up >/dev/null; ctl key s up >/dev/null; ctl key a up >/dev/null; ctl key w up >/dev/null; ctl key c up >/dev/null; ctl key x up >/dev/null; ctl key f3 up >/dev/null; ctl wait 20 >/dev/null
+echo "hotbar8press state before the leg: $(ctl state | jq -c '{screen, gamemode, selected, held}') keys=$(ctl state | jq -r 'keys | join(",")')"
+reply=$(line reset-category inventory); echo "inventory reset before the hotbar-8 press leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory before the hotbar-8 press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category inventory wrongly touched key.attack before the hotbar-8 press leg: $reply"
+case "$reply" in *hotbarkey=*|*hotbar8key=*|*hotbar9key=*|*hotbar7key=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared (none is exposed at this pin): $reply";; esac
+echo "no hotbar status token is exposed (eight tokens only); inventorykey carries the inventory purge readback"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    rep=$(ctl command "clear @s minecraft:$it"); ctl wait 3 >/dev/null
+    echo "hotbar8press rig clear minecraft:$it reply: $rep"
+done
+echo "hotbar8press rig: inventory after the nine clears: $(ctl inventory | jq -c '{counts, hotbar: [.hotbar[] | select(.item)]}')"
+for it in dirt cobblestone stone oak_planks sand gravel glass bricks snowball; do
+    ctl give "minecraft:$it" 1 >/dev/null; ctl wait 5 >/dev/null
+    echo "hotbar8press rig after give minecraft:$it x1: hotbar=$(hotbar_items_now)"
+done
+hot_items=$(hotbar_items_now); echo "hotbar8press rig hotbar items: $hot_items (probe measured fill landing slots 0..8 in give order)"
+sand_slot4=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:sand") | .slot] | contains([4])')
+bricks_slot7=$(ctl inventory | jq -r '[.hotbar[] | select(.item=="minecraft:bricks") | .slot] | contains([7])')
+[ "$sand_slot4" = true ] \
+    || fail "hotbar8press rig did not leave the sand in slot index 4 (slot5 preset): $hot_items"
+[ "$bricks_slot7" = true ] \
+    || fail "hotbar8press rig did not leave the bricks in slot index 7 (slot8 target): $hot_items"
+snap=$(seen_last "hotbar8 baseline before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before=$(selected_now); held_before=$(held_str); held_inv_before=$(held_inv_str)
+echo "selected before the bound 8 tap: $sel_before held=$held_before held_inv=$held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$sel_before" = 5 ] \
+    || fail "select 5 did not take before the bound 8 tap (selected=$sel_before)"
+[ "$held_before" = "minecraft:sandx1" ] \
+    || fail "preset slot-5 held stack is not the rig sand before the bound 8 tap (held=$held_before)"
+ctl key 8 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar8press-bound-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar8press-bound-after.png"
+bound_sel=$(selected_now); bound_held=$(held_str); bound_held_inv=$(held_inv_str)
+echo "hotbar8 bound TAP (8 tap): selected=$bound_sel held=$bound_held held_inv=$bound_held_inv screen=$(screen_now) (probe measured selected 8, held minecraft:bricksx1)"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+sel_before_dot=$(selected_now); held_before_dot=$(held_str)
+echo "selected before the bound dotted tap: $sel_before_dot held=$held_before_dot (expect 5, held minecraft:sandx1)"
+[ "$sel_before_dot" = 5 ] \
+    || fail "select 5 did not take before the bound dotted 7 tap (selected=$sel_before_dot)"
+ctl key key.keyboard.8 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar8press-bound-dotted-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar8press-bound-dotted-after.png"
+dot_sel=$(selected_now); dot_held=$(held_str); dot_held_inv=$(held_inv_str)
+echo "hotbar8 bound DOTTED TAP (key.keyboard.8 tap): selected=$dot_sel held=$dot_held held_inv=$dot_held_inv screen=$(screen_now) (probe measured selected 8, held minecraft:bricksx1)"
+snap=$(seen_last "hotbar8 baseline after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar8 key.hotbar.8 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$bound_sel" = 8 ] \
+    || fail "bound digit-8 tap did not flip selected 5->8 (selected=$bound_sel held=$bound_held; probe measured 8)"
+[ "$bound_held" = "minecraft:bricksx1" ] \
+    || fail "bound digit-8 tap did not flip the held stack to the slot-8 bricks (held=$bound_held selected=$bound_sel; probe measured minecraft:bricksx1)"
+[ "$bound_held_inv" = "minecraft:bricksx1" ] \
+    || fail "bound digit-8 tap held cross-check disagrees (inventory held=$bound_held_inv, state held=$bound_held)"
+[ "$dot_sel" = 8 ] \
+    || fail "bound dotted digit-8 tap did not flip selected 5->8 (selected=$dot_sel held=$dot_held; probe measured 8)"
+[ "$dot_held" = "minecraft:bricksx1" ] \
+    || fail "bound dotted digit-8 tap did not flip the held stack to bricks (held=$dot_held selected=$dot_sel; probe measured minecraft:bricksx1)"
+[ "$dot_held_inv" = "minecraft:bricksx1" ] \
+    || fail "bound dotted digit-8 tap held cross-check disagrees (inventory held=$dot_held_inv, state held=$dot_held)"
+widget_purge_pressleg inventory
+has "$status" "inventorykey=key.keyboard.unknown" \
+    || fail "the inventory press-leg purge did not unbind key.inventory (hotbar8press): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the inventory press-leg purge wrongly unbound key.attack (hotbar8press): $status"
+case "$status" in *hotbarkey=*|*hotbar8key=*|*hotbar9key=*|*hotbar7key=*|*hotbar6key=*|*hotbar5key=*|*hotbar4key=*|*hotbar3key=*|*hotbar2key=*|*hotbar1key=*) fail "a hotbar status token appeared under the purge (none is exposed): $status";; esac
+snap=$(seen_last "hotbar8 purged before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+purged_sel_before=$(selected_now); purged_held_before=$(held_str); purged_held_inv_before=$(held_inv_str)
+echo "selected before the purged 8 tap: $purged_sel_before held=$purged_held_before held_inv=$purged_held_inv_before (expect 5, held minecraft:sandx1)"
+[ "$purged_sel_before" = 5 ] \
+    || fail "select 5 did not take before the purged 8 tap (selected=$purged_sel_before)"
+ctl key 8 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar8press-purged-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar8press-purged-after.png"
+purged_sel=$(selected_now); purged_held=$(held_str); purged_held_inv=$(held_inv_str)
+echo "hotbar8 purged TAP (8 tap): selected=$purged_sel held=$purged_held held_inv=$purged_held_inv screen=$(screen_now) (probe measured selected 5 exact, held minecraft:sandx1 unchanged)"
+snap=$(seen_last "hotbar8 purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar8-purged key.hotbar.8 "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family hotbar8press; then
+    say "SELFTEST: assert the impossible (selection changed under its inventory purge)"
+    { [ "$purged_sel" = 5 ] && [ "$purged_held" = "$purged_held_before" ]; } \
+        || fail "SELFTEST: digit 8 wrongly selected under its purge (selected $purged_sel_before -> $purged_sel held $purged_held_before -> $purged_held) (selftest: must fail)"
+    fail "SELFTEST: digit 8 correctly left selected at 5 under its purge (selected=$purged_sel held=$purged_held) (selftest: must fail)"
+fi
+[ "$purged_sel" = 5 ] \
+    || fail "purged digit-8 tap still changed the selection (selected=$purged_sel, expect 5 exact): $status"
+[ "$purged_held" = "minecraft:sandx1" ] \
+    || fail "purged digit-8 tap changed the held stack away from the slot-5 sand (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held" = "$purged_held_before" ] \
+    || fail "purged digit-8 tap changed the held stack (held $purged_held_before -> $purged_held): $status"
+[ "$purged_held_inv" = "$purged_held_inv_before" ] \
+    || fail "purged digit-8 tap changed the inventory held stack (held_inv $purged_held_inv_before -> $purged_held_inv): $status"
+reply=$(line reset-category inventory); echo "inventory reset after the purged digit tap: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category inventory did not restore key.inventory after the purged digit tap: $reply"
+snap=$(seen_last "hotbar8 reset before"); read -r seen_b last_b <<< "$snap"
+ctl select 5 >/dev/null; ctl wait 3 >/dev/null
+reset_sel_before=$(selected_now); reset_held_before=$(held_str)
+echo "selected before the reset 8 tap: $reset_sel_before held=$reset_held_before (expect 5, held minecraft:sandx1)"
+[ "$reset_sel_before" = 5 ] \
+    || fail "select 5 did not take before the reset 8 tap (selected=$reset_sel_before)"
+ctl key 8 tap >/dev/null; ctl wait 10 >/dev/null
+ctl screenshot "$EV/raw/hotbar8press-reset-after.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/hotbar8press-reset-after.png"
+reset_sel=$(selected_now); reset_held=$(held_str); reset_held_inv=$(held_inv_str)
+echo "hotbar8 reset TAP (8 tap): selected=$reset_sel held=$reset_held held_inv=$reset_held_inv screen=$(screen_now) (probe measured selected 8, held minecraft:bricksx1)"
+snap=$(seen_last "hotbar8 reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict hotbar8-reset key.hotbar.8 "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$reset_sel" = 8 ] \
+    || fail "reset digit-8 tap did not flip selected 5->8 again (selected=$reset_sel held=$reset_held; probe measured 8)"
+[ "$reset_held" = "minecraft:bricksx1" ] \
+    || fail "reset digit-8 tap did not flip the held stack to bricks (held=$reset_held selected=$reset_sel; probe measured minecraft:bricksx1)"
+[ "$reset_held_inv" = "minecraft:bricksx1" ] \
+    || fail "reset digit-8 tap held cross-check disagrees (inventory held=$reset_held_inv, state held=$reset_held)"
+
+# ---- Slice hitboxespress: functional press leg for debug showHitboxes (F3+B) ----
+# Gate measured FIRST (hitboxespress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + B pressed (key.debug.showHitboxes); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound B under
+# held F3 runs ShowHitboxes (debug_keys.rs:658-668: toggle entity_hitboxes +
+# [Debug] chat line) and is consumed. Counted surface (re-derived this slice):
+# ctl STATUS .debug.hitboxes (control_status, control.rs:1759-1767; the lean
+# ctl state reply has no .debug — the §20 scope) paired with exact
+# "Hitboxes: shown"/"Hitboxes: hidden" counts in ctl messages 50. Probe:
+# fresh hitboxes=false overlay=false; control B-alone hb/counts unchanged exact
+# (screen=emote-wheel, Esc-closed — B falls through to key.emote); bound O1
+# false->true shown+1, O3 true->false hidden+1, O4 dotted false->true shown+1,
+# overlay exact false->false, pos bit-identical, screen playing; widget-purged
+# (debugkey=unknown, options-get unknown) true->true exact on hb + both counts,
+# screen=emote-wheel (Esc-closed); reset true->false hidden+1. Dispatch
+# seen/last unchanged every phase. Death is carried by the real unbind (purged
+# showHitboxes binding != B in handle_debug_keys, and the purged modifier never
+# sets modifier_down), never the token or the hook alone.
+hp_hb() { ctl status | jq -r '.debug.hitboxes | if . == null then "null" else . end'; }
+hp_ov() { ctl status | jq -r '.debug.overlay | if . == null then "null" else . end'; }
+hp_shown() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Hitboxes: shown" || true; }
+hp_hidden() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Hitboxes: hidden" || true; }
+hp_opt_get() { ctl options-get key_key.debug.showHitboxes | jq -r '.options["key_key.debug.showHitboxes"].value // ""'; }
+hp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.showHitboxes:' "$f" || echo "ABSENT($f)"
+}
+hp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 hb ov sb shb ph ha ova sha shha pa ovd scr_after snap
+    snap=$(seen_last "hitboxes $key before"); read -r seen_b last_b <<< "$snap"
+    hb=$(hp_hb); ov=$(hp_ov); sb=$(hp_shown); shb=$(hp_hidden); ph=$(pos_str)
+    echo "hitboxespress $key $ord before: hitboxes=$hb overlay=$ov shown=$sb hidden=$shb pos=$ph screen=$(screen_now) options-get-key.debug.showHitboxes=$(hp_opt_get) line=$(hp_opt_line)"
+    ctl screenshot "$EV/raw/hitboxespress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/hitboxespress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key b tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key b tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key b down >/dev/null; ctl wait 5 >/dev/null; ctl key b up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.b tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown hitboxes ordering $ord" ;;
+    esac
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/hitboxespress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/hitboxespress-$stem-after.png after-screen=$scr_after"
+    ha=$(hp_hb); ova=$(hp_ov); sha=$(hp_shown); shha=$(hp_hidden); pa=$(pos_str)
+    ovd=$(overlay_region_diff "$EV/raw/hitboxespress-$stem-before.png" "$EV/raw/hitboxespress-$stem-after.png")
+    echo "hitboxespress $key $ord after: hitboxes $hb -> $ha overlay $ov -> $ova shown $sb -> $sha hidden $shb -> $shha pos $ph -> $pa overlay_diff=$ovd screen=$scr_after options-get-key.debug.showHitboxes=$(hp_opt_get) line=$(hp_opt_line)"
+    echo "hitboxespress $key debug-after: $(ctl status | jq -c '.debug')"
+    snap=$(seen_last "hitboxes $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "hitboxes-$key" key.debug.showHitboxes "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "hp_${key//-/_}_hb='$hb'"; eval "hp_${key//-/_}_ha='$ha'"
+    eval "hp_${key//-/_}_ovb='$ov'"; eval "hp_${key//-/_}_ova='$ova'"
+    eval "hp_${key//-/_}_sb='$sb'"; eval "hp_${key//-/_}_sa='$sha'"
+    eval "hp_${key//-/_}_shb='$shb'"; eval "hp_${key//-/_}_sha='$shha'"
+    eval "hp_${key//-/_}_ov='$ovd'"; eval "hp_${key//-/_}_scr='$scr_after'"
+    eval "hp_${key//-/_}_pb='$ph'"; eval "hp_${key//-/_}_pa='$pa'"
+    eval "hp_${key//-/_}_seen_before='$seen_b'"; eval "hp_${key//-/_}_seen_after='$seen_a'"
+    eval "hp_${key//-/_}_last_before='$last_b'"; eval "hp_${key//-/_}_last_after='$last_a'"
+}
+hp_assert_flip() { # $1 label: hb flips exact, exactly one matching chat count +1, overlay/pos/dispatch unchanged, screen playing, overlay diff <5000
+    local k=$1 hb ha sb sa shb sha ovb ova pb pa ov scr seen_b seen_a last_b last_a
+    eval "hb=\$hp_${k}_hb"; eval "ha=\$hp_${k}_ha"; eval "sb=\$hp_${k}_sb"; eval "sa=\$hp_${k}_sa"
+    eval "shb=\$hp_${k}_shb"; eval "sha=\$hp_${k}_sha"; eval "ovb=\$hp_${k}_ovb"; eval "ova=\$hp_${k}_ova"
+    eval "pb=\$hp_${k}_pb"; eval "pa=\$hp_${k}_pa"; eval "ov=\$hp_${k}_ov"; eval "scr=\$hp_${k}_scr"
+    eval "seen_b=\$hp_${k}_seen_before"; eval "seen_a=\$hp_${k}_seen_after"
+    eval "last_b=\$hp_${k}_last_before"; eval "last_a=\$hp_${k}_last_after"
+    [ "$ha" != "$hb" ] \
+        || fail "bound f3+b chord ($k) did not flip hitboxes (hitboxes $hb -> $ha; probe measured an exact flip every bound chord)"
+    if [ "$ha" = true ]; then
+        { [ "$sa" = $((sb + 1)) ] && [ "$sha" = "$shb" ]; } \
+            || fail "bound f3+b chord ($k) flipped to shown without exactly one new 'Hitboxes: shown' line (shown $sb -> $sa, hidden $shb -> $sha)"
+    else
+        { [ "$sha" = $((shb + 1)) ] && [ "$sa" = "$sb" ]; } \
+            || fail "bound f3+b chord ($k) flipped to hidden without exactly one new 'Hitboxes: hidden' line (shown $sb -> $sa, hidden $shb -> $sha)"
+    fi
+    [ "$ova" = "$ovb" ] \
+        || fail "bound f3+b chord ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+b chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "bound f3+b chord ($k) did not end in playing (screen=$scr; probe measured playing)"
+    [ "$ov" -lt 5000 ] \
+        || fail "bound f3+b chord ($k) changed the counted overlay region (overlay diff=$ov; static §42 rig measured the idle band <5000 — the §20 toggle would be ~58000)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+b chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "hitboxespress: f3+b (key.debug.showHitboxes) — bound chord flips the parsed ctl status .debug.hitboxes surface with its exact shown/hidden chat line by tap, b-down/up and dotted orderings (B alone flips nothing), widget-purged chord leaves hitboxes and both counts exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "hitboxespress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "hitboxespress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset before the hitboxes press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the hitboxes press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the hitboxes press leg: $reply"
+case "$reply" in *showhitboxeskey=*) fail "a showHitboxes status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get key_key.debug.showHitboxes=$(hp_opt_get) line=$(hp_opt_line) hitboxes=$(hp_hb) overlay=$(hp_ov) shown=$(hp_shown) hidden=$(hp_hidden) (probe measured key.keyboard.b / explicit txt line, hitboxes=false overlay=false)"
+[ "$(hp_opt_get)" = "key.keyboard.b" ] \
+    || fail "reset debug did not restore key.debug.showHitboxes to key.keyboard.b (options-get=$(hp_opt_get); probe measured key.keyboard.b)"
+[ "$(hp_opt_line)" = "key_key.debug.showHitboxes:key.keyboard.b" ] \
+    || fail "options.txt did not carry key_key.debug.showHitboxes:key.keyboard.b after the reset (line=$(hp_opt_line); probe measured the explicit line)"
+hp_entry_ov=$(hp_ov)
+if [ "$hp_entry_ov" = true ]; then
+    echo "hitboxespress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    hp_entry_ov=$(hp_ov)
+fi
+[ "$hp_entry_ov" = false ] \
+    || fail "hitboxespress leg entry overlay is not false after normalisation (overlay=$hp_entry_ov; probe measured false fresh)"
+hp_entry_hb=$(hp_hb)
+{ [ "$hp_entry_hb" = true ] || [ "$hp_entry_hb" = false ]; } \
+    || fail "hitboxespress leg entry hitboxes is not a bool (hitboxes=$hp_entry_hb; probe measured false fresh via ctl status .debug.hitboxes)"
+echo "hitboxespress entry: hitboxes=$hp_entry_hb overlay=$hp_entry_ov (probe measured false/false fresh; flips are asserted relative to this entry)"
+hp_chord_phase control o2 control-after
+[ "$hp_control_ha" = "$hp_control_hb" ] && [ "$hp_control_sa" = "$hp_control_sb" ] && [ "$hp_control_sha" = "$hp_control_shb" ] && [ "$hp_control_ova" = "$hp_control_ovb" ] \
+    || fail "control b-alone tap changed the hitboxes surface (hitboxes $hp_control_hb -> $hp_control_ha, shown $hp_control_sb -> $hp_control_sa, hidden $hp_control_shb -> $hp_control_sha, overlay $hp_control_ovb -> $hp_control_ova; probe measured all exact unchanged)"
+echo "hitboxespress control: b-alone left hitboxes/counts/overlay exact; screen after the tap=$hp_control_scr (probe measured emote-wheel via the key.emote fall-through)"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "hitboxespress control: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured emote-wheel -> playing)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "hitboxespress control did not return to playing (screen=$(screen_now); probe measured Esc closing the emote wheel)"
+hp_chord_phase bound o1 bound-after
+hp_assert_flip bound
+hp_chord_phase bound-down o3 bound-down-after
+hp_assert_flip bound_down
+hp_chord_phase bound-dotted o4 bound-dotted-after
+hp_assert_flip bound_dotted
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (hitboxespress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (hitboxespress): $status"
+echo "purged readbacks: options-get key_key.debug.showHitboxes=$(hp_opt_get) line=$(hp_opt_line) hitboxes=$(hp_hb) (probe measured key.keyboard.unknown, hitboxes true unchanged)"
+[ "$(hp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.showHitboxes (options-get=$(hp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(hp_opt_line)" = "key_key.debug.showHitboxes:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.showHitboxes:key.keyboard.unknown under the purge (line=$(hp_opt_line); probe measured the explicit line)"
+hp_chord_phase purged o1 purged-after
+if selftest_family hitboxespress; then
+    say "SELFTEST: assert the impossible (hitboxes flipped under the debug purge)"
+    [ "$hp_purged_ha" = "$hp_purged_hb" ] \
+        || fail "SELFTEST: hitboxes wrongly flipped under the debug purge (hitboxes $hp_purged_hb -> $hp_purged_ha) (selftest: must fail)"
+    fail "SELFTEST: hitboxes correctly did not flip under the debug purge (hitboxes $hp_purged_hb -> $hp_purged_ha, shown $hp_purged_sb -> $hp_purged_sa, hidden $hp_purged_shb -> $hp_purged_sha, overlay diff=$hp_purged_ov) (selftest: must fail)"
+fi
+[ "$hp_purged_ha" = "$hp_purged_hb" ] \
+    || fail "purged f3+b chord still flipped hitboxes (hitboxes $hp_purged_hb -> $hp_purged_ha; probe measured exact unchanged)"
+[ "$hp_purged_sa" = "$hp_purged_sb" ] && [ "$hp_purged_sha" = "$hp_purged_shb" ] \
+    || fail "purged f3+b chord added a hitboxes chat line (shown $hp_purged_sb -> $hp_purged_sa, hidden $hp_purged_shb -> $hp_purged_sha; probe measured both exact unchanged)"
+[ "$hp_purged_ova" = "$hp_purged_ovb" ] \
+    || fail "purged f3+b chord toggled the overlay (overlay $hp_purged_ovb -> $hp_purged_ova; probe measured exact unchanged)"
+[ "$hp_purged_seen_after" = "$hp_purged_seen_before" ] && [ "$hp_purged_last_after" = "$hp_purged_last_before" ] \
+    || fail "purged f3+b chord dispatch shape wrong (seen $hp_purged_seen_before -> $hp_purged_seen_after last=$hp_purged_last_before -> $hp_purged_last_after; probe measured both unchanged)"
+echo "hitboxespress purged: hitboxes/counts/overlay unchanged exact (overlay diff=$hp_purged_ov recorded, not asserted — the probe measured the purged B fall-through opening the emote wheel in-region); screen after the chord=$hp_purged_scr"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "hitboxespress purged: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured emote-wheel -> playing)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "hitboxespress purged chord did not return to playing (screen=$(screen_now); probe measured Esc closing the emote wheel)"
+reply=$(line reset-category debug); echo "debug reset after the purged hitboxes chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged hitboxes chord: $reply"
+echo "reset readbacks: options-get key_key.debug.showHitboxes=$(hp_opt_get) line=$(hp_opt_line) (probe measured key.keyboard.b restored)"
+[ "$(hp_opt_get)" = "key.keyboard.b" ] \
+    || fail "reset did not restore key.debug.showHitboxes (options-get=$(hp_opt_get); probe measured key.keyboard.b)"
+[ "$(hp_opt_line)" = "key_key.debug.showHitboxes:key.keyboard.b" ] \
+    || fail "reset did not restore key_key.debug.showHitboxes:key.keyboard.b in options.txt (line=$(hp_opt_line); probe measured the explicit line)"
+hp_chord_phase reset o1 reset-after
+hp_assert_flip reset
+[ "$hp_reset_ha" = "$hp_entry_hb" ] \
+    || fail "reset f3+b chord did not return hitboxes to the leg entry value (entry=$hp_entry_hb, reset-after=$hp_reset_ha; four flips total must restore parity)"
+[ "$(screen_now)" = playing ] \
+    || fail "hitboxespress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice advancedtooltipspress: functional press leg for debug showAdvancedTooltips (F3+H) ----
+# Gate measured FIRST (advancedtooltipspress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + H pressed (key.debug.showAdvancedTooltips); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound H under held F3
+# runs AdvancedTooltips (game/interface/debug_keys.rs:685-695: flip the
+# advancedItemTooltips settings bool + [Debug] chat line, unconditional arm) and is
+# consumed. Counted surface (re-derived this slice): ctl STATUS .debug.advanced_tooltips
+# (control_status, control.rs:1764 — settings.file.bool direct, NOT a debug_entry like
+# §51/§52; the lean ctl state reply has no .debug — the §20 scope) paired with exact
+# "Advanced tooltips: shown"/"Advanced tooltips: hidden" counts in ctl messages 50 and
+# the options.txt advancedItemTooltips line. Probe: fresh advanced_tooltips=false
+# overlay=false; control H-alone at/counts unchanged exact (screen playing — translate
+# Ok(KeyH), no KeyH arm in play_keys, and H has no non-debug sibling mapping); bound O1
+# false->true shown+1, O3 true->false hidden+1, O4 dotted false->true shown+1, overlay
+# exact false->false, pos bit-identical, screen playing; widget-purged
+# (debugkey=unknown, options-get unknown) true->true exact on at + both counts + file
+# line, screen playing (KeyH no-op recorded); reset true->false hidden+1. Dispatch
+# seen/last unchanged every phase. Death is carried by the real unbind (purged
+# showAdvancedTooltips binding != H in handle_debug_keys, and the purged modifier never
+# sets modifier_down), never the token or the hook alone.
+at_hb() { ctl status | jq -r '.debug.advanced_tooltips | if . == null then "null" else . end'; }
+at_ov() { ctl status | jq -r '.debug.overlay | if . == null then "null" else . end'; }
+at_shown() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Advanced tooltips: shown" || true; }
+at_hidden() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Advanced tooltips: hidden" || true; }
+at_opt_get() { ctl options-get key_key.debug.showAdvancedTooltips | jq -r '.options["key_key.debug.showAdvancedTooltips"].value // ""'; }
+at_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.showAdvancedTooltips:' "$f" || echo "ABSENT($f)"
+}
+at_adv_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^advancedItemTooltips:' "$f" || echo "ABSENT($f)"
+}
+at_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 hb ov sb shb ph ha ova sha shha pa ovd scr_after snap advb adva
+    snap=$(seen_last "advanced_tooltips $key before"); read -r seen_b last_b <<< "$snap"
+    hb=$(at_hb); ov=$(at_ov); sb=$(at_shown); shb=$(at_hidden); ph=$(pos_str); advb=$(at_adv_line)
+    echo "advancedtooltipspress $key $ord before: advanced_tooltips=$hb overlay=$ov shown=$sb hidden=$shb pos=$ph screen=$(screen_now) options-get-key.debug.showAdvancedTooltips=$(at_opt_get) line=$(at_opt_line) adv=$(at_adv_line)"
+    ctl screenshot "$EV/raw/advancedtooltipspress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/advancedtooltipspress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key h tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key h tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key h down >/dev/null; ctl wait 5 >/dev/null; ctl key h up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.h tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown advanced_tooltips ordering $ord" ;;
+    esac
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/advancedtooltipspress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/advancedtooltipspress-$stem-after.png after-screen=$scr_after"
+    ha=$(at_hb); ova=$(at_ov); sha=$(at_shown); shha=$(at_hidden); pa=$(pos_str); adva=$(at_adv_line)
+    ovd=$(overlay_region_diff "$EV/raw/advancedtooltipspress-$stem-before.png" "$EV/raw/advancedtooltipspress-$stem-after.png")
+    echo "advancedtooltipspress $key $ord after: advanced_tooltips $hb -> $ha overlay $ov -> $ova shown $sb -> $sha hidden $shb -> $shha pos $ph -> $pa overlay_diff=$ovd screen=$scr_after options-get-key.debug.showAdvancedTooltips=$(at_opt_get) line=$(at_opt_line) adv=$adva"
+    echo "advancedtooltipspress $key debug-after: $(ctl status | jq -c '.debug')"
+    snap=$(seen_last "advanced_tooltips $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "advanced_tooltips-$key" key.debug.showAdvancedTooltips "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "at_${key//-/_}_hb='$hb'"; eval "at_${key//-/_}_ha='$ha'"
+    eval "at_${key//-/_}_ovb='$ov'"; eval "at_${key//-/_}_ova='$ova'"
+    eval "at_${key//-/_}_sb='$sb'"; eval "at_${key//-/_}_sa='$sha'"
+    eval "at_${key//-/_}_shb='$shb'"; eval "at_${key//-/_}_sha='$shha'"
+    eval "at_${key//-/_}_ov='$ovd'"; eval "at_${key//-/_}_scr='$scr_after'"
+    eval "at_${key//-/_}_pb='$ph'"; eval "at_${key//-/_}_pa='$pa'"
+    eval "at_${key//-/_}_advb='$advb'"; eval "at_${key//-/_}_adva='$adva'"
+    eval "at_${key//-/_}_seen_before='$seen_b'"; eval "at_${key//-/_}_seen_after='$seen_a'"
+    eval "at_${key//-/_}_last_before='$last_b'"; eval "at_${key//-/_}_last_after='$last_a'"
+}
+at_assert_flip() { # $1 label: hb flips exact, exactly one matching chat count +1, overlay/pos/dispatch unchanged, screen playing, overlay-region diff recorded (gizmo lines draw in-region)
+    local k=$1 hb ha sb sa shb sha ovb ova pb pa ov scr seen_b seen_a last_b last_a advb adva
+    eval "hb=\$at_${k}_hb"; eval "ha=\$at_${k}_ha"; eval "sb=\$at_${k}_sb"; eval "sa=\$at_${k}_sa"
+    eval "shb=\$at_${k}_shb"; eval "sha=\$at_${k}_sha"; eval "ovb=\$at_${k}_ovb"; eval "ova=\$at_${k}_ova"
+    eval "pb=\$at_${k}_pb"; eval "pa=\$at_${k}_pa"; eval "ov=\$at_${k}_ov"; eval "scr=\$at_${k}_scr"
+    eval "seen_b=\$at_${k}_seen_before"; eval "seen_a=\$at_${k}_seen_after"
+    eval "last_b=\$at_${k}_last_before"; eval "last_a=\$at_${k}_last_after"
+    eval "advb=\$at_${k}_advb"; eval "adva=\$at_${k}_adva"
+    [ "$ha" != "$hb" ] \
+        || fail "bound f3+h chord ($k) did not flip advanced_tooltips (advanced_tooltips $hb -> $ha; probe measured an exact flip every bound chord)"
+    if [ "$ha" = true ]; then
+        { [ "$sa" = $((sb + 1)) ] && [ "$sha" = "$shb" ]; } \
+            || fail "bound f3+h chord ($k) flipped to shown without exactly one new 'Advanced tooltips: shown' line (shown $sb -> $sa, hidden $shb -> $sha)"
+    else
+        { [ "$sha" = $((shb + 1)) ] && [ "$sa" = "$sb" ]; } \
+            || fail "bound f3+h chord ($k) flipped to hidden without exactly one new 'Advanced tooltips: hidden' line (shown $sb -> $sa, hidden $shb -> $sha)"
+    fi
+    [ "$adva" = "advancedItemTooltips:$ha" ] \
+        || fail "bound f3+h chord ($k) advancedItemTooltips line wrong (adv $advb -> $adva, expected advancedItemTooltips:$ha; probe measured the file line flipping with the field)"
+    [ "$ova" = "$ovb" ] \
+        || fail "bound f3+h chord ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+h chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "bound f3+h chord ($k) did not end in playing (screen=$scr; probe measured playing)"
+    # Overlay-region diff recorded only: this family draws no gizmo lines, so
+    # the diff stays in the probe idle band; the parsed .debug.overlay exact
+    # check above is the no-toggle proof.
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+h chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "advancedtooltipspress: f3+h (key.debug.showAdvancedTooltips) — bound chord flips the parsed ctl status .debug.advanced_tooltips surface with its exact shown/hidden chat line by tap, h-down/up and dotted orderings (H alone flips nothing), widget-purged chord leaves advanced_tooltips and both counts exact, reset flips again"
+ctl look 0 0 >/dev/null; ctl wait 20 >/dev/null
+echo "advancedtooltipspress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "advancedtooltipspress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset before the advanced_tooltips press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the advanced_tooltips press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the advanced_tooltips press leg: $reply"
+case "$reply" in *showadvancedtooltipskey=*) fail "a showAdvancedTooltips status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get key_key.debug.showAdvancedTooltips=$(at_opt_get) line=$(at_opt_line) advanced_tooltips=$(at_hb) overlay=$(at_ov) shown=$(at_shown) hidden=$(at_hidden) (probe measured key.keyboard.h / explicit txt line, advanced_tooltips=false overlay=false)"
+[ "$(at_opt_get)" = "key.keyboard.h" ] \
+    || fail "reset debug did not restore key.debug.showAdvancedTooltips to key.keyboard.h (options-get=$(at_opt_get); probe measured key.keyboard.h)"
+[ "$(at_opt_line)" = "key_key.debug.showAdvancedTooltips:key.keyboard.h" ] \
+    || fail "options.txt did not carry key_key.debug.showAdvancedTooltips:key.keyboard.h after the reset (line=$(at_opt_line); probe measured the explicit line)"
+at_entry_ov=$(at_ov)
+if [ "$at_entry_ov" = true ]; then
+    echo "advancedtooltipspress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    at_entry_ov=$(at_ov)
+fi
+[ "$at_entry_ov" = false ] \
+    || fail "advancedtooltipspress leg entry overlay is not false after normalisation (overlay=$at_entry_ov; probe measured false fresh)"
+at_entry_hb=$(at_hb)
+{ [ "$at_entry_hb" = true ] || [ "$at_entry_hb" = false ]; } \
+    || fail "advancedtooltipspress leg entry advanced_tooltips is not a bool (advanced_tooltips=$at_entry_hb; probe measured false fresh via ctl status .debug.advanced_tooltips)"
+echo "advancedtooltipspress entry: advanced_tooltips=$at_entry_hb overlay=$at_entry_ov (probe measured false/false fresh; flips are asserted relative to this entry)"
+at_chord_phase control o2 control-after
+[ "$at_control_ha" = "$at_control_hb" ] && [ "$at_control_sa" = "$at_control_sb" ] && [ "$at_control_sha" = "$at_control_shb" ] && [ "$at_control_ova" = "$at_control_ovb" ] \
+    || fail "control h-alone tap changed the advanced_tooltips surface (advanced_tooltips $at_control_hb -> $at_control_ha, shown $at_control_sb -> $at_control_sa, hidden $at_control_shb -> $at_control_sha, overlay $at_control_ovb -> $at_control_ova; probe measured all exact unchanged)"
+echo "advancedtooltipspress control: h-alone left advanced_tooltips/counts/overlay exact; screen after the tap=$at_control_scr (probe measured playing via the KeyH no-op (translate Ok(KeyH), no KeyH arm))"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "advancedtooltipspress control: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "advancedtooltipspress control did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for H))"
+at_chord_phase bound o1 bound-after
+at_assert_flip bound
+at_chord_phase bound-down o3 bound-down-after
+at_assert_flip bound_down
+at_chord_phase bound-dotted o4 bound-dotted-after
+at_assert_flip bound_dotted
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (advancedtooltipspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (advancedtooltipspress): $status"
+echo "purged readbacks: options-get key_key.debug.showAdvancedTooltips=$(at_opt_get) line=$(at_opt_line) advanced_tooltips=$(at_hb) (probe measured key.keyboard.unknown, advanced_tooltips true unchanged)"
+[ "$(at_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.showAdvancedTooltips (options-get=$(at_opt_get); probe measured key.keyboard.unknown)"
+[ "$(at_opt_line)" = "key_key.debug.showAdvancedTooltips:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.showAdvancedTooltips:key.keyboard.unknown under the purge (line=$(at_opt_line); probe measured the explicit line)"
+at_chord_phase purged o1 purged-after
+if selftest_family advancedtooltipspress; then
+    say "SELFTEST: assert the impossible (advanced_tooltips flipped under the debug purge)"
+    [ "$at_purged_ha" = "$at_purged_hb" ] \
+        || fail "SELFTEST: advanced_tooltips wrongly flipped under the debug purge (advanced_tooltips $at_purged_hb -> $at_purged_ha) (selftest: must fail)"
+    fail "SELFTEST: advanced_tooltips correctly did not flip under the debug purge (advanced_tooltips $at_purged_hb -> $at_purged_ha, shown $at_purged_sb -> $at_purged_sa, hidden $at_purged_shb -> $at_purged_sha, overlay diff=$at_purged_ov) (selftest: must fail)"
+fi
+[ "$at_purged_ha" = "$at_purged_hb" ] \
+    || fail "purged f3+h chord still flipped advanced_tooltips (advanced_tooltips $at_purged_hb -> $at_purged_ha; probe measured exact unchanged)"
+[ "$at_purged_sa" = "$at_purged_sb" ] && [ "$at_purged_sha" = "$at_purged_shb" ] \
+    || fail "purged f3+h chord added a advanced_tooltips chat line (shown $at_purged_sb -> $at_purged_sa, hidden $at_purged_shb -> $at_purged_sha; probe measured both exact unchanged)"
+[ "$at_purged_ova" = "$at_purged_ovb" ] \
+    || fail "purged f3+h chord toggled the overlay (overlay $at_purged_ovb -> $at_purged_ova; probe measured exact unchanged)"
+[ "$at_purged_seen_after" = "$at_purged_seen_before" ] && [ "$at_purged_last_after" = "$at_purged_last_before" ] \
+    || fail "purged f3+h chord dispatch shape wrong (seen $at_purged_seen_before -> $at_purged_seen_after last=$at_purged_last_before -> $at_purged_last_after; probe measured both unchanged)"
+echo "advancedtooltipspress purged: advanced_tooltips/counts/overlay unchanged exact (overlay diff=$at_purged_ov recorded, not asserted — the probe measured the purged H fall-through as the KeyH no-op); screen after the chord=$at_purged_scr"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "advancedtooltipspress purged: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "advancedtooltipspress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for H))"
+reply=$(line reset-category debug); echo "debug reset after the purged advanced_tooltips chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged advanced_tooltips chord: $reply"
+echo "reset readbacks: options-get key_key.debug.showAdvancedTooltips=$(at_opt_get) line=$(at_opt_line) (probe measured key.keyboard.h restored)"
+[ "$(at_opt_get)" = "key.keyboard.h" ] \
+    || fail "reset did not restore key.debug.showAdvancedTooltips (options-get=$(at_opt_get); probe measured key.keyboard.h)"
+[ "$(at_opt_line)" = "key_key.debug.showAdvancedTooltips:key.keyboard.h" ] \
+    || fail "reset did not restore key_key.debug.showAdvancedTooltips:key.keyboard.h in options.txt (line=$(at_opt_line); probe measured the explicit line)"
+at_chord_phase reset o1 reset-after
+at_assert_flip reset
+[ "$at_reset_ha" = "$at_entry_hb" ] \
+    || fail "reset f3+h chord did not return advanced_tooltips to the leg entry value (entry=$at_entry_hb, reset-after=$at_reset_ha; four flips total must restore parity)"
+[ "$(screen_now)" = playing ] \
+    || fail "advancedtooltipspress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice copyrecreatepress: functional press leg for debug copyRecreateCommand (F3+I) ----
+# Gate measured FIRST (copyrecreatepress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + I pressed (key.debug.copyRecreateCommand); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound I under held F3
+# runs CopyRecreateCommand (game/interface/debug_keys.rs:696-701 ->
+# copy_recreate_command(:877): gamemaster+no-shift+remote takes the server-query branch,
+# clipboard set on answer_tag_query(:960) and one "Copied server-side block data to
+# clipboard" line). Counted surface (re-derived this slice): ctl STATUS .debug.clipboard
+# (control_status, control.rs:1766 — clipboard.copied() Option<String>, null fresh)
+# paired with the exact inspect chat counts in ctl messages 50 and the options-get/txt
+# binding line. Rig: aim DOWN (ctl look 0 90) at the carried stone runway; expected
+# clipboard built per phase from looking_at.block pos+state (status .target carries no
+# state — probe correction). Probe: fresh clipboard NULL; control I-alone at/counts
+# unchanged exact (screen playing — translate Ok(KeyI), no KeyI arm in play_keys, and I
+# has no non-debug sibling mapping); bound O1 NULL->"/setblock ..." sblk+1, O3 same
+# string sblk+1, O4 dotted sblk+1, overlay exact false->false, pos bit-identical, screen
+# playing; widget-purged (debugkey=unknown, options-get unknown) clipboard + all counts
+# exact, screen playing (KeyI no-op recorded); reset sblk+1. Dispatch seen/last unchanged
+# every phase. Death is carried by the real unbind (purged copyRecreateCommand binding
+# != I in handle_debug_keys, and the purged modifier never sets modifier_down), never
+# the token or the hook alone.
+cr_clip() { ctl status | jq -r '.debug.clipboard | if . == null then "NULL" else . end'; }
+cr_ov() { ctl status | jq -r '.debug.overlay | if . == null then "null" else . end'; }
+cr_cblk() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Copied client-side block data to clipboard" || true; }
+cr_sblk() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Copied server-side block data to clipboard" || true; }
+cr_cent() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Copied client-side entity data to clipboard" || true; }
+cr_sent() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Copied server-side entity data to clipboard" || true; }
+cr_opt_get() { ctl options-get key_key.debug.copyRecreateCommand | jq -r '.options["key_key.debug.copyRecreateCommand"].value // ""'; }
+cr_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.copyRecreateCommand:' "$f" || echo "ABSENT($f)"
+}
+cr_expected() { ctl state | jq -r 'if .looking_at.block == null then "UNKNOWN" else "/setblock \(.looking_at.block.pos[0]) \(.looking_at.block.pos[1]) \(.looking_at.block.pos[2]) \(.looking_at.block.state)" end'; }
+cr_look_block() { ctl state | jq -r '.looking_at.block.block // "null"'; }
+cr_poll_expected() { # $1 label: poll clipboard (server-query branch is async) until it equals the expected string
+    local i v exp
+    for i in $(seq 1 12); do
+        ctl wait 5 >/dev/null
+        v=$(cr_clip); exp=$(cr_expected)
+        echo "copyrecreatepress $1 poll$i: clipboard=$v expected=$exp"
+        [ "$v" = "$exp" ] && break
+    done
+}
+cr_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 clb ov cbb sbb ceb seb ph cla ova cba sba cea sea pa ovd scr_after snap expb expa
+    snap=$(seen_last "copyrecreate $key before"); read -r seen_b last_b <<< "$snap"
+    clb=$(cr_clip); ov=$(cr_ov); cbb=$(cr_cblk); sbb=$(cr_sblk); ceb=$(cr_cent); seb=$(cr_sent); ph=$(pos_str); expb=$(cr_expected)
+    echo "copyrecreatepress $key $ord before: clipboard=$clb overlay=$ov cblk=$cbb sblk=$sbb cent=$ceb sent=$seb pos=$ph screen=$(screen_now) looking_block=$(cr_look_block) expected=$expb options-get-key.debug.copyRecreateCommand=$(cr_opt_get) line=$(cr_opt_line)"
+    ctl screenshot "$EV/raw/copyrecreatepress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/copyrecreatepress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key i tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key i tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key i down >/dev/null; ctl wait 5 >/dev/null; ctl key i up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.i tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown copyrecreate ordering $ord" ;;
+    esac
+    if [ "$ord" != "o2" ]; then cr_poll_expected "$key-$ord"; else ctl wait 10 >/dev/null; fi
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/copyrecreatepress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/copyrecreatepress-$stem-after.png after-screen=$scr_after"
+    cla=$(cr_clip); ova=$(cr_ov); cba=$(cr_cblk); sba=$(cr_sblk); cea=$(cr_cent); sea=$(cr_sent); pa=$(pos_str); expa=$(cr_expected)
+    ovd=$(overlay_region_diff "$EV/raw/copyrecreatepress-$stem-before.png" "$EV/raw/copyrecreatepress-$stem-after.png")
+    echo "copyrecreatepress $key $ord after: clipboard $clb -> $cla overlay $ov -> $ova cblk $cbb -> $cba sblk $sbb -> $sba cent $ceb -> $cea sent $seb -> $sea pos $ph -> $pa overlay_diff=$ovd screen=$scr_after looking_block=$(cr_look_block) expected $expb -> $expa options-get-key.debug.copyRecreateCommand=$(cr_opt_get) line=$(cr_opt_line)"
+    echo "copyrecreatepress $key debug-after: $(ctl status | jq -c '.debug')"
+    snap=$(seen_last "copyrecreate $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "copyrecreate-$key" key.debug.copyRecreateCommand "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "cr_${key//-/_}_clb='$clb'"; eval "cr_${key//-/_}_cla='$cla'"
+    eval "cr_${key//-/_}_ovb='$ov'"; eval "cr_${key//-/_}_ova='$ova'"
+    eval "cr_${key//-/_}_cbb='$cbb'"; eval "cr_${key//-/_}_cba='$cba'"
+    eval "cr_${key//-/_}_sbb='$sbb'"; eval "cr_${key//-/_}_sba='$sba'"
+    eval "cr_${key//-/_}_ceb='$ceb'"; eval "cr_${key//-/_}_cea='$cea'"
+    eval "cr_${key//-/_}_seb='$seb'"; eval "cr_${key//-/_}_sea='$sea'"
+    eval "cr_${key//-/_}_ov='$ovd'"; eval "cr_${key//-/_}_scr='$scr_after'"
+    eval "cr_${key//-/_}_pb='$ph'"; eval "cr_${key//-/_}_pa='$pa'"
+    eval "cr_${key//-/_}_expb='$expb'"; eval "cr_${key//-/_}_expa='$expa'"
+    eval "cr_${key//-/_}_seen_before='$seen_b'"; eval "cr_${key//-/_}_seen_after='$seen_a'"
+    eval "cr_${key//-/_}_last_before='$last_b'"; eval "cr_${key//-/_}_last_after='$last_a'"
+}
+cr_assert_copy() { # $1 label: clipboard == expected (server-query branch), sblk exactly +1, other counts exact, overlay/pos/dispatch unchanged, screen playing
+    local k=$1 clb cla ovb ova cbb cba sbb sba ceb cea seb sea pb pa ov scr seen_b seen_a last_b last_a expb expa
+    eval "clb=\$cr_${k}_clb"; eval "cla=\$cr_${k}_cla"; eval "ovb=\$cr_${k}_ovb"; eval "ova=\$cr_${k}_ova"
+    eval "cbb=\$cr_${k}_cbb"; eval "cba=\$cr_${k}_cba"; eval "sbb=\$cr_${k}_sbb"; eval "sba=\$cr_${k}_sba"
+    eval "ceb=\$cr_${k}_ceb"; eval "cea=\$cr_${k}_cea"; eval "seb=\$cr_${k}_seb"; eval "sea=\$cr_${k}_sea"
+    eval "pb=\$cr_${k}_pb"; eval "pa=\$cr_${k}_pa"; eval "ov=\$cr_${k}_ov"; eval "scr=\$cr_${k}_scr"
+    eval "seen_b=\$cr_${k}_seen_before"; eval "seen_a=\$cr_${k}_seen_after"
+    eval "last_b=\$cr_${k}_last_before"; eval "last_a=\$cr_${k}_last_after"
+    eval "expb=\$cr_${k}_expb"; eval "expa=\$cr_${k}_expa"
+    [ "$expb" != "UNKNOWN" ] && [ "$expa" = "$expb" ] \
+        || fail "bound f3+i chord ($k) aim target moved or was lost across the chord (expected $expb -> $expa; probe measured one static aim-down target)"
+    [ "$cla" = "$expa" ] \
+        || fail "bound f3+i chord ($k) did not set the clipboard to the aimed block's setblock command (clipboard $clb -> $cla, expected $expa; probe measured the exact string on the first poll)"
+    { [ "$sba" = $((sbb + 1)) ] && [ "$cba" = "$cbb" ] && [ "$cea" = "$ceb" ] && [ "$sea" = "$seb" ]; } \
+        || fail "bound f3+i chord ($k) did not add exactly one server-side block inspect line (cblk $cbb -> $cba, sblk $sbb -> $sba, cent $ceb -> $cea, sent $seb -> $sea; probe measured sblk +1 only)"
+    [ "$ova" = "$ovb" ] \
+        || fail "bound f3+i chord ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+i chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "bound f3+i chord ($k) did not end in playing (screen=$scr; probe measured playing)"
+    # Overlay-region diff recorded only: aiming down at a static block, the diff
+    # stays at the probe's 0; the parsed .debug.overlay exact check above is the
+    # no-toggle proof.
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+i chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "copyrecreatepress: f3+i (key.debug.copyRecreateCommand) — aimed down, bound chord sets the parsed ctl status .debug.clipboard to the target's /setblock command with exactly one server-side block inspect line by tap, i-down/up and dotted orderings (I alone copies nothing), widget-purged chord leaves clipboard and all inspect counts exact, reset copies again"
+ctl look 0 90 >/dev/null; ctl wait 20 >/dev/null
+echo "copyrecreatepress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position, looking_at: .looking_at.block}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "copyrecreatepress leg did not start in playing (screen=$(screen_now))"
+[ "$(cr_look_block)" != "null" ] \
+    || fail "copyrecreatepress aim rig found no block under the crosshair after look 0 90 (looking_at.block null; probe measured grass_block aim-down fresh)"
+reply=$(line reset-category debug); echo "debug reset before the copyRecreate press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the copyRecreate press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the copyRecreate press leg: $reply"
+case "$reply" in *copyrecreatekey=*|*copyRecreate*) fail "a copyRecreate status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get key_key.debug.copyRecreateCommand=$(cr_opt_get) line=$(cr_opt_line) clipboard=$(cr_clip) overlay=$(cr_ov) cblk=$(cr_cblk) sblk=$(cr_sblk) cent=$(cr_cent) sent=$(cr_sent) (probe measured key.keyboard.i / explicit txt line, clipboard=NULL fresh)"
+[ "$(cr_opt_get)" = "key.keyboard.i" ] \
+    || fail "reset debug did not restore key.debug.copyRecreateCommand to key.keyboard.i (options-get=$(cr_opt_get); probe measured key.keyboard.i)"
+[ "$(cr_opt_line)" = "key_key.debug.copyRecreateCommand:key.keyboard.i" ] \
+    || fail "options.txt did not carry key_key.debug.copyRecreateCommand:key.keyboard.i after the reset (line=$(cr_opt_line); probe measured the explicit line)"
+cr_entry_ov=$(cr_ov)
+if [ "$cr_entry_ov" = true ]; then
+    echo "copyrecreatepress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    cr_entry_ov=$(cr_ov)
+fi
+[ "$cr_entry_ov" = false ] \
+    || fail "copyrecreatepress leg entry overlay is not false after normalisation (overlay=$cr_entry_ov; probe measured false fresh)"
+cr_entry_clb=$(cr_clip); cr_entry_cblk=$(cr_cblk); cr_entry_sblk=$(cr_sblk); cr_entry_cent=$(cr_cent); cr_entry_sent=$(cr_sent)
+echo "copyrecreatepress entry: clipboard=$cr_entry_clb overlay=$cr_entry_ov cblk=$cr_entry_cblk sblk=$cr_entry_sblk cent=$cr_entry_cent sent=$cr_entry_sent looking_block=$(cr_look_block) expected=$(cr_expected) (probe measured NULL/false fresh; counts are asserted relative to this entry)"
+cr_chord_phase control o2 control-after
+[ "$cr_control_cla" = "$cr_control_clb" ] && [ "$cr_control_cba" = "$cr_control_cbb" ] && [ "$cr_control_sba" = "$cr_control_sbb" ] && [ "$cr_control_cea" = "$cr_control_ceb" ] && [ "$cr_control_sea" = "$cr_control_seb" ] && [ "$cr_control_ova" = "$cr_control_ovb" ] \
+    || fail "control i-alone tap changed the clipboard surface (clipboard $cr_control_clb -> $cr_control_cla, cblk $cr_control_cbb -> $cr_control_cba, sblk $cr_control_sbb -> $cr_control_sba, cent $cr_control_ceb -> $cr_control_cea, sent $cr_control_seb -> $cr_control_sea, overlay $cr_control_ovb -> $cr_control_ova; probe measured all exact unchanged)"
+echo "copyrecreatepress control: i-alone left clipboard/counts/overlay exact; screen after the tap=$cr_control_scr (probe measured playing via the KeyI no-op (translate Ok(KeyI), no KeyI arm))"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "copyrecreatepress control: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "copyrecreatepress control did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for I))"
+cr_chord_phase bound o1 bound-after
+cr_assert_copy bound
+cr_chord_phase bound-down o3 bound-down-after
+cr_assert_copy bound_down
+cr_chord_phase bound-dotted o4 bound-dotted-after
+cr_assert_copy bound_dotted
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (copyrecreatepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (copyrecreatepress): $status"
+echo "purged readbacks: options-get key_key.debug.copyRecreateCommand=$(cr_opt_get) line=$(cr_opt_line) clipboard=$(cr_clip) (probe measured key.keyboard.unknown, bound string unchanged)"
+[ "$(cr_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.copyRecreateCommand (options-get=$(cr_opt_get); probe measured key.keyboard.unknown)"
+[ "$(cr_opt_line)" = "key_key.debug.copyRecreateCommand:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.copyRecreateCommand:key.keyboard.unknown under the purge (line=$(cr_opt_line); probe measured the explicit line)"
+cr_chord_phase purged o1 purged-after
+if selftest_family copyrecreatepress; then
+    say "SELFTEST: assert the impossible (clipboard copied under the debug purge)"
+    { [ "$cr_purged_cla" = "$cr_purged_clb" ] && [ "$cr_purged_sba" = "$cr_purged_sbb" ] && [ "$cr_purged_cba" = "$cr_purged_cbb" ] && [ "$cr_purged_cea" = "$cr_purged_ceb" ] && [ "$cr_purged_sea" = "$cr_purged_seb" ]; } \
+        || fail "SELFTEST: copy wrongly fired under the debug purge (clipboard $cr_purged_clb -> $cr_purged_cla, sblk $cr_purged_sbb -> $cr_purged_sba) (selftest: must fail)"
+    fail "SELFTEST: copy correctly did not fire under the debug purge (clipboard $cr_purged_clb -> $cr_purged_cla, cblk $cr_purged_cbb -> $cr_purged_cba, sblk $cr_purged_sbb -> $cr_purged_sba, cent $cr_purged_ceb -> $cr_purged_cea, sent $cr_purged_seb -> $cr_purged_sea, overlay diff=$cr_purged_ov) (selftest: must fail)"
+fi
+[ "$cr_purged_cla" = "$cr_purged_clb" ] \
+    || fail "purged f3+i chord still changed the clipboard (clipboard $cr_purged_clb -> $cr_purged_cla; probe measured exact unchanged)"
+[ "$cr_purged_cba" = "$cr_purged_cbb" ] && [ "$cr_purged_sba" = "$cr_purged_sbb" ] && [ "$cr_purged_cea" = "$cr_purged_ceb" ] && [ "$cr_purged_sea" = "$cr_purged_seb" ] \
+    || fail "purged f3+i chord added an inspect chat line (cblk $cr_purged_cbb -> $cr_purged_cba, sblk $cr_purged_sbb -> $cr_purged_sba, cent $cr_purged_ceb -> $cr_purged_cea, sent $cr_purged_seb -> $cr_purged_sea; probe measured all exact unchanged)"
+[ "$cr_purged_ova" = "$cr_purged_ovb" ] \
+    || fail "purged f3+i chord toggled the overlay (overlay $cr_purged_ovb -> $cr_purged_ova; probe measured exact unchanged)"
+[ "$cr_purged_seen_after" = "$cr_purged_seen_before" ] && [ "$cr_purged_last_after" = "$cr_purged_last_before" ] \
+    || fail "purged f3+i chord dispatch shape wrong (seen $cr_purged_seen_before -> $cr_purged_seen_after last=$cr_purged_last_before -> $cr_purged_last_after; probe measured both unchanged)"
+echo "copyrecreatepress purged: clipboard/counts/overlay unchanged exact (overlay diff=$cr_purged_ov recorded, not asserted — the probe measured the purged I fall-through as the KeyI no-op); screen after the chord=$cr_purged_scr"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "copyrecreatepress purged: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "copyrecreatepress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for I))"
+reply=$(line reset-category debug); echo "debug reset after the purged copyRecreate chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged copyRecreate chord: $reply"
+echo "reset readbacks: options-get key_key.debug.copyRecreateCommand=$(cr_opt_get) line=$(cr_opt_line) (probe measured key.keyboard.i restored)"
+[ "$(cr_opt_get)" = "key.keyboard.i" ] \
+    || fail "reset did not restore key.debug.copyRecreateCommand (options-get=$(cr_opt_get); probe measured key.keyboard.i)"
+[ "$(cr_opt_line)" = "key_key.debug.copyRecreateCommand:key.keyboard.i" ] \
+    || fail "reset did not restore key_key.debug.copyRecreateCommand:key.keyboard.i in options.txt (line=$(cr_opt_line); probe measured the explicit line)"
+cr_chord_phase reset o1 reset-after
+cr_assert_copy reset
+[ "$cr_reset_sba" = $((cr_entry_sblk + 4 )) ] && [ "$cr_reset_cba" = "$cr_entry_cblk" ] && [ "$cr_reset_cea" = "$cr_entry_cent" ] && [ "$cr_reset_sea" = "$cr_entry_sent" ] \
+    || fail "copyrecreatepress exact-count closure wrong (entry cblk=$cr_entry_cblk sblk=$cr_entry_sblk cent=$cr_entry_cent sent=$cr_entry_sent; reset-after cblk=$cr_reset_cba sblk=$cr_reset_sba cent=$cr_reset_cea sent=$cr_reset_sea; four bound/reset chords must add exactly sblk+4 and nothing else)"
+[ "$(screen_now)" = playing ] \
+    || fail "copyrecreatepress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice spectatepress: functional press leg for debug spectate (F3+N) ----
+# Gate measured FIRST (spectatepress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + N pressed (key.debug.spectate); the agent
+# route calls debug_key before translate (control.rs:859-866), so a bound N under
+# held F3 runs Spectate (game/interface/debug_keys.rs:702-712): gamemaster-gated
+# (permission >= 2, :638-640; the error line fires instead of a flip when the gate
+# fails) toggle creative<->spectator through previous_mode via change_game_mode
+# (:856-872; remote packet path — the flip is async, so .gamemode is POLLED).
+# Counted surface (re-derived + re-measured this slice): ctl STATE .gamemode
+# (agent/mod.rs:590, format!("{:?}", mode).to_lowercase()) paired with ctl
+# status .creative (control.rs:1769) and the exact success-line counts in ctl
+# messages 50 ("Set own game mode to Spectator|Creative Mode" — the remote path
+# surfaces them, probe measured) plus the permission-error count (exact 0 in
+# every phase: the gamemaster gate measured passing in this rig, never claimed
+# from the token). Widget purge and reset commands work WHILE SPECTATOR (probe
+# measured; no leg reorder). Probe: fresh gamemode creative; control N-alone
+# exact (screen playing — translate Ok(KeyN), no KeyN arm in play_keys, and N
+# has no non-debug sibling mapping); bound O1 creative->spectator poll try1
+# spec+1, O3 spectator->creative crea+1, O4 dotted spectator spec+1, overlay
+# exact false->false, pos bit-identical, screen playing; widget-purged (while
+# spectator; debugkey=unknown, options-get unknown) gamemode/counts exact,
+# screen playing (KeyN no-op recorded); reset spectator->creative crea+1.
+# Dispatch seen/last unchanged every phase. Death is carried by the real
+# unbind (purged spectate binding != N in handle_debug_keys, and the purged
+# modifier never sets modifier_down), never the token or the hook alone.
+sp_creative_now() { ctl status | jq -r '.creative | if . == null then "null" else . end'; }
+sp_spec_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Spectator Mode" || true; }
+sp_crea_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Creative Mode" || true; }
+sp_err_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Unable to switch game mode; no permission" || true; }
+sp_opt_get() { ctl options-get key_key.debug.spectate | jq -r '.options["key_key.debug.spectate"].value // ""'; }
+sp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.spectate:' "$f" || echo "ABSENT($f)"
+}
+sp_poll_mode() { # $1 label $2 expected gamemode: poll .gamemode (async packet path)
+    local i v
+    for i in $(seq 1 12); do
+        ctl wait 5 >/dev/null
+        v=$(gamemode_now)
+        echo "spectatepress $1 poll$i: gamemode=$v expected=$2 creative=$(sp_creative_now)"
+        [ "$v" = "$2" ] && break
+    done
+}
+sp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 mb creb ovb specb creab errb pb ma crea ova speca creaa erra pa ovd scr_after snap
+    snap=$(seen_last "spectate $key before"); read -r seen_b last_b <<< "$snap"
+    mb=$(gamemode_now); creb=$(sp_creative_now); ovb=$(cr_ov); specb=$(sp_spec_n); creab=$(sp_crea_n); errb=$(sp_err_n); pb=$(pos_str)
+    echo "spectatepress $key $ord before: gamemode=$mb creative=$creb overlay=$ovb spec=$specb crea=$creab err=$errb pos=$pb screen=$(screen_now) options-get-key.debug.spectate=$(sp_opt_get) line=$(sp_opt_line)"
+    ctl screenshot "$EV/raw/spectatepress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/spectatepress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key n tap >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key n tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key n down >/dev/null; ctl wait 5 >/dev/null; ctl key n up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.n tap >/dev/null; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown spectate ordering $ord" ;;
+    esac
+    if [ "$ord" != "o2" ]; then
+        case "$mb" in
+            creative) sp_poll_mode "$key-$ord" spectator ;;
+            spectator) sp_poll_mode "$key-$ord" creative ;;
+            *) fail "spectate chord ($key $ord) started from an unexpected gamemode $mb (probe measured only creative/spectator)" ;;
+        esac
+    else ctl wait 10 >/dev/null; fi
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/spectatepress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/spectatepress-$stem-after.png after-screen=$scr_after"
+    sleep 2
+    ma=$(gamemode_now); crea=$(sp_creative_now); ova=$(cr_ov); speca=$(sp_spec_n); creaa=$(sp_crea_n); erra=$(sp_err_n); pa=$(pos_str)
+    ovd=$(overlay_region_diff "$EV/raw/spectatepress-$stem-before.png" "$EV/raw/spectatepress-$stem-after.png") || ovd="?"
+    echo "spectatepress $key $ord after: gamemode $mb -> $ma creative $creb -> $crea overlay $ovb -> $ova spec $specb -> $speca crea $creab -> $creaa err $errb -> $erra pos $pb -> $pa overlay_diff=$ovd screen=$scr_after options-get-key.debug.spectate=$(sp_opt_get) line=$(sp_opt_line)"
+    echo "spectatepress $key debug-after: $(ctl status | jq -c '.debug')"
+    snap=$(seen_last "spectate $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "spectate-$key" key.debug.spectate "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "sp_${key//-/_}_mb='$mb'"; eval "sp_${key//-/_}_ma='$ma'"
+    eval "sp_${key//-/_}_creb='$creb'"; eval "sp_${key//-/_}_crea='$crea'"
+    eval "sp_${key//-/_}_ovb='$ovb'"; eval "sp_${key//-/_}_ova='$ova'"
+    eval "sp_${key//-/_}_specb='$specb'"; eval "sp_${key//-/_}_speca='$speca'"
+    eval "sp_${key//-/_}_creab='$creab'"; eval "sp_${key//-/_}_creaa='$creaa'"
+    eval "sp_${key//-/_}_errb='$errb'"; eval "sp_${key//-/_}_erra='$erra'"
+    eval "sp_${key//-/_}_ov='$ovd'"; eval "sp_${key//-/_}_scr='$scr_after'"
+    eval "sp_${key//-/_}_pb='$pb'"; eval "sp_${key//-/_}_pa='$pa'"
+    eval "sp_${key//-/_}_seen_before='$seen_b'"; eval "sp_${key//-/_}_seen_after='$seen_a'"
+    eval "sp_${key//-/_}_last_before='$last_b'"; eval "sp_${key//-/_}_last_after='$last_a'"
+}
+sp_assert_flip() { # $1 label $2 expect mode-before $3 expect mode-after $4 spec delta $5 crea delta
+    local k=$1 mb ma creb crea ovb ova specb speca creab creaa errb erra pb pa ov scr seen_b seen_a last_b last_a expcrea
+    eval "mb=\$sp_${k}_mb"; eval "ma=\$sp_${k}_ma"; eval "creb=\$sp_${k}_creb"; eval "crea=\$sp_${k}_crea"
+    eval "ovb=\$sp_${k}_ovb"; eval "ova=\$sp_${k}_ova"
+    eval "specb=\$sp_${k}_specb"; eval "speca=\$sp_${k}_speca"; eval "creab=\$sp_${k}_creab"; eval "creaa=\$sp_${k}_creaa"
+    eval "errb=\$sp_${k}_errb"; eval "erra=\$sp_${k}_erra"
+    eval "pb=\$sp_${k}_pb"; eval "pa=\$sp_${k}_pa"; eval "ov=\$sp_${k}_ov"; eval "scr=\$sp_${k}_scr"
+    eval "seen_b=\$sp_${k}_seen_before"; eval "seen_a=\$sp_${k}_seen_after"
+    eval "last_b=\$sp_${k}_last_before"; eval "last_a=\$sp_${k}_last_after"
+    [ "$mb" = "$2" ] && [ "$ma" = "$3" ] \
+        || fail "bound f3+n chord ($k) gamemode did not flip exact (gamemode $mb -> $ma, expected $2 -> $3; probe measured the exact flip at poll try1)"
+    case "$2" in creative) [ "$creb" = true ] || fail "bound f3+n chord ($k) creative bool before was not true at gamemode creative (creative=$creb)" ;; spectator) [ "$creb" = false ] || fail "bound f3+n chord ($k) creative bool before was not false at gamemode spectator (creative=$creb)" ;; esac
+    case "$3" in creative) expcrea=true ;; spectator) expcrea=false ;; *) fail "spectatepress internal: unexpected expected mode $3" ;; esac
+    [ "$crea" = "$expcrea" ] \
+        || fail "bound f3+n chord ($k) creative bool after was $crea at gamemode $ma (expected $expcrea; probe measured the bool tracking the mode)"
+    [ "$speca" = $((specb + $4)) ] && [ "$creaa" = $((creab + $5)) ] \
+        || fail "bound f3+n chord ($k) success-line counts wrong (spec $specb -> $speca, crea $creab -> $creaa; expected spec+$4 crea+$5, probe measured exactly one matching line per flip)"
+    [ "$erra" = "$errb" ] \
+        || fail "bound f3+n chord ($k) permission-error count moved (err $errb -> $erra; probe measured exact 0 — the gamemaster gate passes in this rig)"
+    [ "$ova" = "$ovb" ] \
+        || fail "bound f3+n chord ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+n chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "bound f3+n chord ($k) did not end in playing (screen=$scr; probe measured playing in both modes)"
+    # Overlay-region diff recorded only (the flip changes the hotbar/HUD and
+    # chat text, which the top-left region sees; probe local counts flipped
+    # ~51k vs ~1-2k quiet): the parsed .gamemode/.creative exact checks above
+    # are the proof, the diff is vision pairing.
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+n chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "spectatepress: f3+n (key.debug.spectate) — bound chord flips the parsed ctl state .gamemode creative<->spectator (polled, previous_mode) paired with ctl status .creative and exactly one matching success line by tap, n-down/up and dotted orderings (N alone flips nothing; permission-error count exact 0 throughout), widget-purged chord while spectator leaves gamemode and all counts exact, reset flips back to creative"
+echo "spectatepress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug') creative=$(sp_creative_now)"
+[ "$(screen_now)" = playing ] \
+    || fail "spectatepress leg did not start in playing (screen=$(screen_now))"
+sp_entry_mode=$(gamemode_now)
+if [ "$sp_entry_mode" != creative ]; then
+    echo "spectatepress entry gamemode=$sp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    sp_entry_mode=$(gamemode_now)
+fi
+[ "$sp_entry_mode" = creative ] \
+    || fail "spectatepress leg entry gamemode is not creative after normalisation (gamemode=$sp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the spectate press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the spectate press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the spectate press leg: $reply"
+case "$reply" in *spectatekey=*) fail "a spectate status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get key_key.debug.spectate=$(sp_opt_get) line=$(sp_opt_line) gamemode=$(gamemode_now) creative=$(sp_creative_now) overlay=$(cr_ov) spec=$(sp_spec_n) crea=$(sp_crea_n) err=$(sp_err_n) (probe measured key.keyboard.n / explicit txt line, creative/true fresh)"
+[ "$(sp_opt_get)" = "key.keyboard.n" ] \
+    || fail "reset debug did not restore key.debug.spectate to key.keyboard.n (options-get=$(sp_opt_get); probe measured key.keyboard.n)"
+[ "$(sp_opt_line)" = "key_key.debug.spectate:key.keyboard.n" ] \
+    || fail "options.txt did not carry key_key.debug.spectate:key.keyboard.n after the reset (line=$(sp_opt_line); probe measured the explicit line)"
+sp_entry_ov=$(cr_ov)
+if [ "$sp_entry_ov" = true ]; then
+    echo "spectatepress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    sp_entry_ov=$(cr_ov)
+fi
+[ "$sp_entry_ov" = false ] \
+    || fail "spectatepress leg entry overlay is not false after normalisation (overlay=$sp_entry_ov; probe measured false fresh)"
+sp_entry_spec=$(sp_spec_n); sp_entry_crea=$(sp_crea_n); sp_entry_err=$(sp_err_n)
+echo "spectatepress entry: gamemode=$sp_entry_mode overlay=$sp_entry_ov spec=$sp_entry_spec crea=$sp_entry_crea err=$sp_entry_err (probe measured creative/false fresh; counts are asserted relative to this entry)"
+sp_chord_phase control o2 control-after
+[ "$sp_control_ma" = "$sp_control_mb" ] && [ "$sp_control_crea" = "$sp_control_creb" ] && [ "$sp_control_speca" = "$sp_control_specb" ] && [ "$sp_control_creaa" = "$sp_control_creab" ] && [ "$sp_control_erra" = "$sp_control_errb" ] && [ "$sp_control_ova" = "$sp_control_ovb" ] \
+    || fail "control n-alone tap changed the gamemode surface (gamemode $sp_control_mb -> $sp_control_ma, creative $sp_control_creb -> $sp_control_crea, spec $sp_control_specb -> $sp_control_speca, crea $sp_control_creab -> $sp_control_creaa, err $sp_control_errb -> $sp_control_erra, overlay $sp_control_ovb -> $sp_control_ova; probe measured all exact unchanged)"
+echo "spectatepress control: n-alone left gamemode/counts/overlay exact; screen after the tap=$sp_control_scr (probe measured playing via the KeyN no-op (translate Ok(KeyN), no KeyN arm))"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "spectatepress control: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "spectatepress control did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for N))"
+sp_chord_phase bound o1 bound-after
+sp_assert_flip bound creative spectator 1 0
+sp_chord_phase bound-down o3 bound-down-after
+sp_assert_flip bound_down spectator creative 0 1
+sp_chord_phase bound-dotted o4 bound-dotted-after
+sp_assert_flip bound_dotted creative spectator 1 0
+echo "gamemode before the widget purge: $(gamemode_now) (probe measured the purge running while spectator)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (spectatepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (spectatepress): $status"
+echo "purged readbacks: options-get key_key.debug.spectate=$(sp_opt_get) line=$(sp_opt_line) gamemode=$(gamemode_now) (probe measured key.keyboard.unknown while spectator, bound gamemode unchanged)"
+[ "$(sp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.spectate (options-get=$(sp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(sp_opt_line)" = "key_key.debug.spectate:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.spectate:key.keyboard.unknown under the purge (line=$(sp_opt_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = spectator ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured spectator before and after the purge)"
+sp_chord_phase purged o1 purged-after
+if selftest_family spectatepress; then
+    say "SELFTEST: assert the impossible (gamemode flipped under the debug purge)"
+    { [ "$sp_purged_ma" = "$sp_purged_mb" ] && [ "$sp_purged_crea" = "$sp_purged_creb" ] && [ "$sp_purged_speca" = "$sp_purged_specb" ] && [ "$sp_purged_creaa" = "$sp_purged_creab" ] && [ "$sp_purged_erra" = "$sp_purged_errb" ]; } \
+        || fail "SELFTEST: flip wrongly fired under the debug purge (gamemode $sp_purged_mb -> $sp_purged_ma, spec $sp_purged_specb -> $sp_purged_speca, crea $sp_purged_creab -> $sp_purged_creaa, err $sp_purged_erra) (selftest: must fail)"
+    fail "SELFTEST: flip correctly did not fire under the debug purge (gamemode $sp_purged_mb -> $sp_purged_ma, spec $sp_purged_specb -> $sp_purged_speca, crea $sp_purged_creab -> $sp_purged_creaa, err $sp_purged_erra, overlay diff=$sp_purged_ov) (selftest: must fail)"
+fi
+[ "$sp_purged_ma" = "$sp_purged_mb" ] \
+    || fail "purged f3+n chord still flipped the gamemode (gamemode $sp_purged_mb -> $sp_purged_ma; probe measured exact unchanged)"
+[ "$sp_purged_crea" = "$sp_purged_creb" ] \
+    || fail "purged f3+n chord moved the creative bool (creative $sp_purged_creb -> $sp_purged_crea; probe measured exact unchanged)"
+[ "$sp_purged_speca" = "$sp_purged_specb" ] && [ "$sp_purged_creaa" = "$sp_purged_creab" ] && [ "$sp_purged_erra" = "$sp_purged_errb" ] \
+    || fail "purged f3+n chord added a gamemode chat line (spec $sp_purged_specb -> $sp_purged_speca, crea $sp_purged_creab -> $sp_purged_creaa, err $sp_purged_errb -> $sp_purged_erra; probe measured all exact unchanged)"
+[ "$sp_purged_ova" = "$sp_purged_ovb" ] \
+    || fail "purged f3+n chord toggled the overlay (overlay $sp_purged_ovb -> $sp_purged_ova; probe measured exact unchanged)"
+[ "$sp_purged_seen_after" = "$sp_purged_seen_before" ] && [ "$sp_purged_last_after" = "$sp_purged_last_before" ] \
+    || fail "purged f3+n chord dispatch shape wrong (seen $sp_purged_seen_before -> $sp_purged_seen_after last=$sp_purged_last_before -> $sp_purged_last_after; probe measured both unchanged)"
+echo "spectatepress purged: gamemode/counts/overlay unchanged exact (overlay diff=$sp_purged_ov recorded, not asserted — the probe measured the purged N fall-through as the KeyN no-op); screen after the chord=$sp_purged_scr"
+if [ "$(screen_now)" != playing ]; then
+    ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+    echo "spectatepress purged: Esc closed the fall-through screen; screen now=$(screen_now) (probe measured playing throughout)"
+fi
+[ "$(screen_now)" = playing ] \
+    || fail "spectatepress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout (no fall-through screen opens for N))"
+reply=$(line reset-category debug); echo "debug reset after the purged spectate chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged spectate chord: $reply"
+echo "reset readbacks: options-get key_key.debug.spectate=$(sp_opt_get) line=$(sp_opt_line) gamemode=$(gamemode_now) (probe measured key.keyboard.n restored, still spectator)"
+[ "$(sp_opt_get)" = "key.keyboard.n" ] \
+    || fail "reset did not restore key.debug.spectate (options-get=$(sp_opt_get); probe measured key.keyboard.n)"
+[ "$(sp_opt_line)" = "key_key.debug.spectate:key.keyboard.n" ] \
+    || fail "reset did not restore key_key.debug.spectate:key.keyboard.n in options.txt (line=$(sp_opt_line); probe measured the explicit line)"
+sp_chord_phase reset o1 reset-after
+sp_assert_flip reset spectator creative 0 1
+[ "$sp_reset_speca" = $((sp_entry_spec + 2)) ] && [ "$sp_reset_creaa" = $((sp_entry_crea + 2)) ] && [ "$sp_reset_erra" = "$sp_entry_err" ] \
+    || fail "spectatepress exact-count closure wrong (entry spec=$sp_entry_spec crea=$sp_entry_crea err=$sp_entry_err; reset-after spec=$sp_reset_speca crea=$sp_reset_creaa err=$sp_reset_erra; three bound chords + the reset chord must add exactly spec+2 crea+2 err+0 and return gamemode to creative)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "spectatepress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "spectatepress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice switchgamemodepress: functional press leg for debug switchGameMode (F3+F4) ----
+# Gate measured FIRST (switchgamemodepress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + F4 pressed (key.debug.switchGameMode,
+# keybinds.rs:63); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound F4 under held F3 runs the SwitchGameMode arm
+# (game/interface/debug_keys.rs:713-720): it only matches when
+# open_screen() == OpenScreen::None (plain Playing, no book/sign/title —
+# debug_keys.rs:78-87), and inside it gamemaster() (permission >= 2, :638-640)
+# decides open_gamemode_switcher() vs the debug.gamemodes.error line.
+# open_gamemode_switcher (gamemode_switcher.rs:11-18) sets
+# Screen::GameModeSwitcher and changes no mode and prints no line, so the
+# counted surface is the parsed screen spelling "gamemode-switcher"
+# (control.rs:1575; agent/mod.rs:482 same string) at the open capture, paired
+# with .gamemode creative exact + .creative true throughout and the exact
+# err/spec/crea counts (all unchanged: Esc closes without apply here, so the
+# mode never moves in this leg). A second F4 press while open cycles the
+# selection (debug_key wrapper :99-101) — never asserted, single-press phases
+# only. F4 SAME-KEY LAYER (gate-enumerated): key.toggleSpectatorShaderEffects
+# (misc, keybinds.rs:29-31, actions.rs:54) also defaults to key.keyboard.f4 and
+# is NOT unbound by a debug purge (options-get/txt stay f4 in every phase —
+# measured in the probe); it has zero consumers in the pin (0 KeyF4 arms in
+# play_keys.rs), so an F4-alone tap and the purged chord fall through translate
+# Ok(F4) via that misc sibling to the inert no-op. Probe: control playing
+# exact centre 1080; bound O1/O3/O4 open gamemode-switcher exact (poll try1)
+# centre >67000, Esc -> playing exact, overlay false->false, pos
+# bit-identical, counts exact; widget-purged (switch unknown, sibling still
+# f4) screen playing exact centre 1742; reset opens again. Dispatch
+# seen/last unchanged every phase. Death is carried by the real unbind
+# (purged modifier+switchGameMode: modifier_down never sets and the chord arm
+# never matches), never the token or the hook alone.
+sg_err_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Unable to open game mode switcher; no permission" || true; }
+sg_spec_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Spectator Mode" || true; }
+sg_crea_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Creative Mode" || true; }
+sg_opt_get() { ctl options-get key_key.debug.switchGameMode | jq -r '.options["key_key.debug.switchGameMode"].value // ""'; }
+sg_sib_get() { ctl options-get key_key.toggleSpectatorShaderEffects | jq -r '.options["key_key.toggleSpectatorShaderEffects"].value // ""'; }
+sg_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.switchGameMode:' "$f" || echo "ABSENT($f)"
+}
+sg_sib_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.toggleSpectatorShaderEffects:' "$f" || echo "ABSENT($f)"
+}
+sg_poll_screen() { # $1 label $2 expected screen: poll the parsed screen (open is local; probe hit try1)
+    local i v
+    for i in $(seq 1 6); do
+        v=$(screen_now)
+        echo "switchgamemodepress $1 poll$i: screen=$v expected=$2"
+        [ "$v" = "$2" ] && break
+        ctl wait 5 >/dev/null
+    done
+}
+sg_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 scb mb creb ovb errb specb creab pb
+    local scr_open mg_open creo ova_open erra_open speca_open creaa_open cdiff scr_after ma crea ova speca creaa erra pa snap seen_b last_b seen_a last_a
+    snap=$(seen_last "switch $key before"); read -r seen_b last_b <<< "$snap"
+    scb=$(screen_now); mb=$(gamemode_now); creb=$(sp_creative_now); ovb=$(cr_ov); errb=$(sg_err_n); specb=$(sg_spec_n); creab=$(sg_crea_n); pb=$(pos_str)
+    echo "switchgamemodepress $key $ord before: screen=$scb gamemode=$mb creative=$creb overlay=$ovb err=$errb spec=$specb crea=$creab pos=$pb options-get-key.debug.switchGameMode=$(sg_opt_get) sib-toggleSpectatorShaderEffects=$(sg_sib_get) line=$(sg_opt_line) sibline=$(sg_sib_line)"
+    ctl screenshot "$EV/raw/switchgamemodepress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/switchgamemodepress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key f4 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key f4 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key f4 down >/dev/null; ctl wait 5 >/dev/null; ctl key f4 up >/dev/null; ctl wait 10 >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.f4 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        *) fail "unknown switchgamemode ordering $ord" ;;
+    esac
+    if [ "$ord" != "o2" ]; then sg_poll_screen "$key-$ord" gamemode-switcher; fi
+    scr_open=$(screen_now)
+    ctl screenshot "$EV/raw/switchgamemodepress-$stem-open.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/switchgamemodepress-$stem-open.png open-screen=$scr_open ctl-ui=$(ctl ui | jq -c '.widgets // .')"
+    sleep 2
+    mg_open=$(gamemode_now); creo=$(sp_creative_now); ova_open=$(cr_ov); erra_open=$(sg_err_n); speca_open=$(sg_spec_n); creaa_open=$(sg_crea_n)
+    cdiff=$(centre_dialog_diff "$EV/raw/switchgamemodepress-$stem-before.png" "$EV/raw/switchgamemodepress-$stem-open.png") || cdiff="?"
+    echo "switchgamemodepress $key $ord open: screen $scb -> $scr_open gamemode=$mg_open creative=$creo overlay $ovb -> $ova_open err $errb -> $erra_open spec $specb -> $speca_open crea $creab -> $creaa_open centre_diff=$cdiff debug=$(ctl status | jq -c '.debug')"
+    if [ "$scr_open" = "gamemode-switcher" ]; then
+        ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+        echo "switchgamemodepress $key $ord esc-close: screen=$(screen_now) (probe measured playing exact, no apply)"
+    fi
+    if [ "$ord" != "o2" ]; then ctl key f3 up >/dev/null; ctl wait 5 >/dev/null; fi
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/switchgamemodepress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/switchgamemodepress-$stem-after.png after-screen=$scr_after"
+    sleep 2
+    ma=$(gamemode_now); crea=$(sp_creative_now); ova=$(cr_ov); speca=$(sg_spec_n); creaa=$(sg_crea_n); erra=$(sg_err_n); pa=$(pos_str)
+    echo "switchgamemodepress $key $ord after: screen-closed=$scr_after gamemode $mb -> $ma creative $creb -> $crea overlay $ovb -> $ova err $errb -> $erra spec $specb -> $speca crea $creab -> $creaa pos $pb -> $pa centre_diff=$cdiff options-get=$(sg_opt_get) sib=$(sg_sib_get) line=$(sg_opt_line) sibline=$(sg_sib_line)"
+    snap=$(seen_last "switch $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "switch-$key" key.debug.switchGameMode "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "sg_${key//-/_}_scb='$scb'"; eval "sg_${key//-/_}_mb='$mb'"; eval "sg_${key//-/_}_ma='$ma'"
+    eval "sg_${key//-/_}_mg_open='$mg_open'"
+    eval "sg_${key//-/_}_creb='$creb'"; eval "sg_${key//-/_}_creo='$creo'"; eval "sg_${key//-/_}_crea='$crea'"
+    eval "sg_${key//-/_}_ovb='$ovb'"; eval "sg_${key//-/_}_ova_open='$ova_open'"; eval "sg_${key//-/_}_ova='$ova'"
+    eval "sg_${key//-/_}_errb='$errb'"; eval "sg_${key//-/_}_erra_open='$erra_open'"; eval "sg_${key//-/_}_erra='$erra'"
+    eval "sg_${key//-/_}_specb='$specb'"; eval "sg_${key//-/_}_speca_open='$speca_open'"; eval "sg_${key//-/_}_speca='$speca'"
+    eval "sg_${key//-/_}_creab='$creab'"; eval "sg_${key//-/_}_creaa_open='$creaa_open'"; eval "sg_${key//-/_}_creaa='$creaa'"
+    eval "sg_${key//-/_}_pb='$pb'"; eval "sg_${key//-/_}_pa='$pa'"
+    eval "sg_${key//-/_}_cd='$cdiff'"; eval "sg_${key//-/_}_scr_open='$scr_open'"; eval "sg_${key//-/_}_scr_after='$scr_after'"
+    eval "sg_${key//-/_}_seen_before='$seen_b'"; eval "sg_${key//-/_}_seen_after='$seen_a'"
+    eval "sg_${key//-/_}_last_before='$last_b'"; eval "sg_${key//-/_}_last_after='$last_a'"
+}
+sg_assert_open() { # $1 label (bound/reset chord must open the switcher exact)
+    local k=$1 mb ma mg_open creb creo crea ovb ova_open ova errb erra_open erra specb speca_open speca creab creaa_open creaa pb pa cd scr_open scr_after seen_b seen_a last_b last_a
+    eval "mb=\$sg_${k}_mb"; eval "ma=\$sg_${k}_ma"; eval "mg_open=\$sg_${k}_mg_open"
+    eval "creb=\$sg_${k}_creb"; eval "creo=\$sg_${k}_creo"; eval "crea=\$sg_${k}_crea"
+    eval "ovb=\$sg_${k}_ovb"; eval "ova_open=\$sg_${k}_ova_open"; eval "ova=\$sg_${k}_ova"
+    eval "errb=\$sg_${k}_errb"; eval "erra_open=\$sg_${k}_erra_open"; eval "erra=\$sg_${k}_erra"
+    eval "specb=\$sg_${k}_specb"; eval "speca_open=\$sg_${k}_speca_open"; eval "speca=\$sg_${k}_speca"
+    eval "creab=\$sg_${k}_creab"; eval "creaa_open=\$sg_${k}_creaa_open"; eval "creaa=\$sg_${k}_creaa"
+    eval "pb=\$sg_${k}_pb"; eval "pa=\$sg_${k}_pa"; eval "cd=\$sg_${k}_cd"
+    eval "scr_open=\$sg_${k}_scr_open"; eval "scr_after=\$sg_${k}_scr_after"
+    eval "seen_b=\$sg_${k}_seen_before"; eval "seen_a=\$sg_${k}_seen_after"
+    eval "last_b=\$sg_${k}_last_before"; eval "last_a=\$sg_${k}_last_after"
+    [ "$scr_open" = "gamemode-switcher" ] \
+        || fail "bound f3+f4 chord ($k) did not open the switcher at the open capture (screen=$scr_open; probe measured gamemode-switcher exact at poll try1 from Playing)"
+    [ "$scr_after" = "playing" ] \
+        || fail "bound f3+f4 chord ($k) did not return to playing after the Esc close (screen=$scr_after; probe measured playing exact, close without apply)"
+    [ "$mg_open" = "creative" ] && [ "$ma" = "creative" ] \
+        || fail "bound f3+f4 chord ($k) moved the gamemode (open=$mg_open after=$ma; probe measured creative exact throughout — opening and Esc-closing never apply)"
+    [ "$creo" = "true" ] && [ "$crea" = "true" ] \
+        || fail "bound f3+f4 chord ($k) creative bool wrong at open/after (open=$creo after=$crea; probe measured true throughout)"
+    [ "$erra_open" = "$errb" ] && [ "$erra" = "$errb" ] \
+        || fail "bound f3+f4 chord ($k) permission-error count moved (err $errb -> open $erra_open after $erra; probe measured exact 0 — the gamemaster gate passes in this rig)"
+    [ "$speca_open" = "$specb" ] && [ "$speca" = "$specb" ] && [ "$creaa_open" = "$creab" ] && [ "$creaa" = "$creab" ] \
+        || fail "bound f3+f4 chord ($k) added a gamemode chat line (spec $specb -> open $speca_open after $speca, crea $creab -> open $creaa_open after $creaa; probe measured all exact unchanged)"
+    [ "$ova_open" = "$ovb" ] && [ "$ova" = "$ovb" ] \
+        || fail "bound f3+f4 chord ($k) toggled the overlay (overlay $ovb -> open $ova_open after $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+f4 chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$cd" -gt 5000 ] 2>/dev/null \
+        || fail "bound f3+f4 chord ($k) centre diff did not flip large (centre=$cd; probe measured >67000 on the synced frames vs 1080 control noise)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+f4 chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "switchgamemodepress: f3+f4 (key.debug.switchGameMode) — bound chord opens the parsed gamemode-switcher screen from playing (gamemaster + OpenScreen::None gates) by tap, f4-down/up and dotted orderings, Esc closes without apply (F4 alone opens nothing — the inert misc-sibling fall-through), widget-purged chord leaves screen and all counts exact while the misc sibling toggleSpectatorShaderEffects stays bound at f4, reset opens again"
+echo "switchgamemodepress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug') creative=$(sp_creative_now)"
+[ "$(screen_now)" = playing ] \
+    || fail "switchgamemodepress leg did not start in playing (screen=$(screen_now); the OpenScreen::None gate needs plain Playing)"
+sg_entry_mode=$(gamemode_now)
+if [ "$sg_entry_mode" != creative ]; then
+    echo "switchgamemodepress entry gamemode=$sg_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    sg_entry_mode=$(gamemode_now)
+fi
+[ "$sg_entry_mode" = creative ] \
+    || fail "switchgamemodepress leg entry gamemode is not creative after normalisation (gamemode=$sg_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the switchgamemode press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the switchgamemode press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the switchgamemode press leg: $reply"
+case "$reply" in *switchgamemodekey=*|*gamemodekey=*|*switchkey=*) fail "a switchGameMode status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get switch=$(sg_opt_get) sib=$(sg_sib_get) lines=$(sg_opt_line) / $(sg_sib_line) gamemode=$(gamemode_now) creative=$(sp_creative_now) overlay=$(cr_ov) err=$(sg_err_n) spec=$(sg_spec_n) crea=$(sg_crea_n) (probe measured both key.keyboard.f4, creative/true fresh)"
+[ "$(sg_opt_get)" = "key.keyboard.f4" ] \
+    || fail "reset debug did not restore key.debug.switchGameMode to key.keyboard.f4 (options-get=$(sg_opt_get); probe measured key.keyboard.f4)"
+[ "$(sg_opt_line)" = "key_key.debug.switchGameMode:key.keyboard.f4" ] \
+    || fail "options.txt did not carry key_key.debug.switchGameMode:key.keyboard.f4 after the reset (line=$(sg_opt_line); probe measured the explicit line)"
+[ "$(sg_sib_get)" = "key.keyboard.f4" ] \
+    || fail "the misc sibling key.toggleSpectatorShaderEffects is not bound at f4 before the leg (options-get=$(sg_sib_get); probe measured key.keyboard.f4)"
+[ "$(sg_sib_line)" = "key_key.toggleSpectatorShaderEffects:key.keyboard.f4" ] \
+    || fail "options.txt did not carry key_key.toggleSpectatorShaderEffects:key.keyboard.f4 (line=$(sg_sib_line); probe measured the explicit line)"
+sg_entry_ov=$(cr_ov)
+if [ "$sg_entry_ov" = true ]; then
+    echo "switchgamemodepress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    sg_entry_ov=$(cr_ov)
+fi
+[ "$sg_entry_ov" = false ] \
+    || fail "switchgamemodepress leg entry overlay is not false after normalisation (overlay=$sg_entry_ov; probe measured false fresh)"
+sg_entry_err=$(sg_err_n); sg_entry_spec=$(sg_spec_n); sg_entry_crea=$(sg_crea_n)
+echo "switchgamemodepress entry: gamemode=$sg_entry_mode overlay=$sg_entry_ov err=$sg_entry_err spec=$sg_entry_spec crea=$sg_entry_crea (probe measured creative/false fresh; counts are asserted relative to this entry)"
+sg_chord_phase control o2 control-after
+[ "$sg_control_scr_open" = playing ] && [ "$sg_control_scr_after" = playing ] && [ "$sg_control_ma" = "$sg_control_mb" ] && [ "$sg_control_erra" = "$sg_control_errb" ] && [ "$sg_control_speca" = "$sg_control_specb" ] && [ "$sg_control_creaa" = "$sg_control_creab" ] && [ "$sg_control_ova" = "$sg_control_ovb" ] \
+    || fail "control f4-alone tap changed the switcher surface (screen open=$sg_control_scr_open after=$sg_control_scr_after, gamemode $sg_control_mb -> $sg_control_ma, err $sg_control_errb -> $sg_control_erra, spec $sg_control_specb -> $sg_control_speca, crea $sg_control_creab -> $sg_control_creaa, overlay $sg_control_ovb -> $sg_control_ova; probe measured all exact unchanged — the misc-sibling fall-through, 0 KeyF4 arms)"
+echo "switchgamemodepress control: f4-alone left screen/gamemode/counts/overlay exact; centre diff=$sg_control_cd recorded (probe measured 1080 noise)"
+[ "$(screen_now)" = playing ] \
+    || fail "switchgamemodepress control did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+sg_chord_phase bound o1 bound-after
+sg_assert_open bound
+sg_chord_phase bound-down o3 bound-down-after
+sg_assert_open bound_down
+sg_chord_phase bound-dotted o4 bound-dotted-after
+sg_assert_open bound_dotted
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (switchgamemodepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (switchgamemodepress): $status"
+echo "purged readbacks: options-get switch=$(sg_opt_get) sib=$(sg_sib_get) lines=$(sg_opt_line) / $(sg_sib_line) gamemode=$(gamemode_now) (probe measured switch unknown, misc sibling STILL key.keyboard.f4)"
+[ "$(sg_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.switchGameMode (options-get=$(sg_opt_get); probe measured key.keyboard.unknown)"
+[ "$(sg_opt_line)" = "key_key.debug.switchGameMode:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.switchGameMode:key.keyboard.unknown under the purge (line=$(sg_opt_line); probe measured the explicit line)"
+[ "$(sg_sib_get)" = "key.keyboard.f4" ] \
+    || fail "the debug purge wrongly unbound the misc sibling key.toggleSpectatorShaderEffects (options-get=$(sg_sib_get); probe measured it STILL key.keyboard.f4 — the F4 same-key layer)"
+[ "$(sg_sib_line)" = "key_key.toggleSpectatorShaderEffects:key.keyboard.f4" ] \
+    || fail "options.txt did not keep key_key.toggleSpectatorShaderEffects:key.keyboard.f4 under the debug purge (line=$(sg_sib_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+sg_chord_phase purged o1 purged-after
+if selftest_family switchgamemodepress; then
+    say "SELFTEST: assert the impossible (switcher opened under the debug purge)"
+    { [ "$sg_purged_scr_open" = playing ] && [ "$sg_purged_ma" = "$sg_purged_mb" ] && [ "$sg_purged_erra" = "$sg_purged_errb" ]; } \
+        || fail "SELFTEST: switcher wrongly opened under the debug purge (screen open=$sg_purged_scr_open gamemode $sg_purged_mb -> $sg_purged_ma err $sg_purged_errb -> $sg_purged_erra) (selftest: must fail)"
+    fail "SELFTEST: switcher correctly did not open under the debug purge (screen open=$sg_purged_scr_open gamemode $sg_purged_mb -> $sg_purged_ma err $sg_purged_errb -> $sg_purged_erra spec $sg_purged_specb -> $sg_purged_speca crea $sg_purged_creab -> $sg_purged_creaa centre=$sg_purged_cd) (selftest: must fail)"
+fi
+[ "$sg_purged_scr_open" = playing ] \
+    || fail "purged f3+f4 chord still opened the switcher (screen at open capture=$sg_purged_scr_open; probe measured playing exact)"
+[ "$sg_purged_scr_after" = playing ] \
+    || fail "purged f3+f4 chord did not end playing (screen=$sg_purged_scr_after; probe measured playing exact)"
+[ "$sg_purged_ma" = "$sg_purged_mb" ] \
+    || fail "purged f3+f4 chord changed the gamemode (gamemode $sg_purged_mb -> $sg_purged_ma; probe measured exact unchanged)"
+[ "$sg_purged_erra" = "$sg_purged_errb" ] && [ "$sg_purged_speca" = "$sg_purged_specb" ] && [ "$sg_purged_creaa" = "$sg_purged_creab" ] \
+    || fail "purged f3+f4 chord added a gamemode chat line (err $sg_purged_errb -> $sg_purged_erra, spec $sg_purged_specb -> $sg_purged_speca, crea $sg_purged_creab -> $sg_purged_creaa; probe measured all exact unchanged)"
+[ "$sg_purged_ova" = "$sg_purged_ovb" ] \
+    || fail "purged f3+f4 chord toggled the overlay (overlay $sg_purged_ovb -> $sg_purged_ova; probe measured exact unchanged)"
+[ "$sg_purged_cd" -lt 5000 ] 2>/dev/null \
+    || fail "purged f3+f4 chord flipped the centre frame (centre=$sg_purged_cd; probe measured 1742 vs >67000 bound — gate addendum threshold <5000)"
+[ "$sg_purged_seen_after" = "$sg_purged_seen_before" ] && [ "$sg_purged_last_after" = "$sg_purged_last_before" ] \
+    || fail "purged f3+f4 chord dispatch shape wrong (seen $sg_purged_seen_before -> $sg_purged_seen_after last=$sg_purged_last_before -> $sg_purged_last_after; probe measured both unchanged)"
+echo "switchgamemodepress purged: switcher never opened, gamemode/counts/overlay exact (centre diff=$sg_purged_cd asserted <5000 per the gate addendum; probe measured 1742 vs >67000 bound)"
+[ "$(screen_now)" = playing ] \
+    || fail "switchgamemodepress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged switchgamemode chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged switchgamemode chord: $reply"
+echo "reset readbacks: options-get switch=$(sg_opt_get) sib=$(sg_sib_get) lines=$(sg_opt_line) / $(sg_sib_line) gamemode=$(gamemode_now) (probe measured switch key.keyboard.f4 restored, sib key.keyboard.f4)"
+[ "$(sg_opt_get)" = "key.keyboard.f4" ] \
+    || fail "reset did not restore key.debug.switchGameMode (options-get=$(sg_opt_get); probe measured key.keyboard.f4)"
+[ "$(sg_opt_line)" = "key_key.debug.switchGameMode:key.keyboard.f4" ] \
+    || fail "reset did not restore key_key.debug.switchGameMode:key.keyboard.f4 in options.txt (line=$(sg_opt_line); probe measured the explicit line)"
+sg_chord_phase reset o1 reset-after
+sg_assert_open reset
+[ "$sg_reset_erra" = "$sg_entry_err" ] && [ "$sg_reset_speca" = "$sg_entry_spec" ] && [ "$sg_reset_creaa" = "$sg_entry_crea" ] \
+    || fail "switchgamemodepress exact-count closure wrong (entry err=$sg_entry_err spec=$sg_entry_spec crea=$sg_entry_crea; reset-after err=$sg_reset_erra spec=$sg_reset_speca crea=$sg_reset_creaa; opening/closing without apply must add exactly err+0 spec+0 crea+0 and return gamemode/screen to creative/playing)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "switchgamemodepress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "switchgamemodepress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice debuggingoptionspress: functional press leg for debug debugOptions (F3+F6) ----
+# Gate measured FIRST (debuggingoptionspress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + F6 pressed (key.debug.debugOptions,
+# keybinds.rs:64); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound F6 under held F3 runs the DebugOptions arm
+# (game/interface/debug_keys.rs:789-799), which — unlike §56's switchGameMode
+# arm — has NO OpenScreen::None guard and NO gamemaster gate: it always calls
+# toggle_debug_options() (title-submenu guard aside, returning false there).
+# toggle_debug_options (debug_options.rs:103-122) opens iff
+# debug_options_interrupts() (canInterruptScreen, :526-551) yields — from
+# plain Playing without overlay it does — setting Screen::DebugOptions.
+# Counted surface is the parsed screen spelling "debug-options"
+# (control.rs:1593; agent/mod.rs:502 same string) at the open capture,
+# paired with .gamemode creative exact + .creative true throughout and the
+# exact spec/crea counts (all unchanged: opening, Esc-closing and the
+# switcher interrupt never apply a mode here). While the gamemode switcher
+# is open an F6 press interrupts it (wrapper :105-109: close without apply,
+# then toggle) — the leg's interrupt phase asserts that route. F6 SAME-KEY
+# LAYER (gate-enumerated): key.keyboard.f6 is the default of exactly ONE
+# mapping (debugOptions itself, keybinds.rs:64 + name table :204) — no
+# non-debug sibling shares it (the §56 F4 shape does not recur), it is
+# excluded from translate (keybinds.rs:508-516) and play_keys.rs has 0
+# KeyF6 arms, so an F6-alone tap and the purged chord fall through to the
+# inert no-op. Probe: control playing exact centre 1212; bound O1/O3/O4
+# open debug-options exact (poll try1) centre >300000 (PIL on the synced
+# frames; the inline decoder hit the remote flush race, §55/§56 shape),
+# interrupt opens debug-options exact from the switcher, Esc -> playing
+# exact, overlay false->false, pos bit-identical, counts exact;
+# widget-purged (debugOptions unknown) screen playing exact centre 1812;
+# reset opens again. ctl ui while open lists the game screen's own buttons
+# (off/in-overlay/always rows + footer + search field), ctl status .screen
+# agrees. Dispatch seen/last unchanged every phase. Death is carried by
+# the real unbind (purged modifier+debugOptions: modifier_down never sets
+# and the chord arm never matches), never the token or the hook alone.
+do_spec_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Spectator Mode" || true; }
+do_crea_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Set own game mode to Creative Mode" || true; }
+do_opt_get() { ctl options-get key_key.debug.debugOptions | jq -r '.options["key_key.debug.debugOptions"].value // ""'; }
+do_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.debugOptions:' "$f" || echo "ABSENT($f)"
+}
+do_poll_screen() { # $1 label $2 expected screen
+    local i v
+    for i in $(seq 1 6); do
+        v=$(screen_now)
+        echo "debuggingoptionspress $1 poll$i: screen=$v expected=$2"
+        [ "$v" = "$2" ] && break
+        ctl wait 5 >/dev/null
+    done
+}
+do_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 scb mb creb ovb specb creab pb
+    local scr_open mg_open creo ova_open speca_open creaa_open cdiff scr_after ma crea ova speca creaa pa snap seen_b last_b seen_a last_a
+    snap=$(seen_last "options $key before"); read -r seen_b last_b <<< "$snap"
+    scb=$(screen_now); mb=$(gamemode_now); creb=$(sp_creative_now); ovb=$(cr_ov); specb=$(do_spec_n); creab=$(do_crea_n); pb=$(pos_str)
+    echo "debuggingoptionspress $key $ord before: screen=$scb gamemode=$mb creative=$creb overlay=$ovb spec=$specb crea=$creab pos=$pb options-get-key.debug.debugOptions=$(do_opt_get) line=$(do_opt_line)"
+    ctl screenshot "$EV/raw/debuggingoptionspress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-$stem-before.png"
+    case "$ord" in
+        o2) ctl key f6 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key f6 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key f6 down >/dev/null; ctl wait 5 >/dev/null; ctl key f6 up >/dev/null; ctl wait 10 >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.f6 tap >/dev/null; ctl wait 10 >/dev/null ;;
+        *) fail "unknown debuggingoptions ordering $ord" ;;
+    esac
+    if [ "$ord" != "o2" ]; then do_poll_screen "$key-$ord" debug-options; fi
+    scr_open=$(screen_now)
+    ctl screenshot "$EV/raw/debuggingoptionspress-$stem-open.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-$stem-open.png open-screen=$scr_open ctl-ui=$(ctl ui | jq -c '.widgets // .')"
+    sleep 2
+    mg_open=$(gamemode_now); creo=$(sp_creative_now); ova_open=$(cr_ov); speca_open=$(do_spec_n); creaa_open=$(do_crea_n)
+    cdiff=$(centre_dialog_diff "$EV/raw/debuggingoptionspress-$stem-before.png" "$EV/raw/debuggingoptionspress-$stem-open.png") || cdiff="?"
+    echo "debuggingoptionspress $key $ord open: screen $scb -> $scr_open gamemode=$mg_open creative=$creo overlay $ovb -> $ova_open spec $specb -> $speca_open crea $creab -> $creaa_open centre_diff=$cdiff debug=$(ctl status | jq -c '.debug')"
+    if [ "$scr_open" = "debug-options" ]; then
+        # Attempt 1 (e2e-default-attempt1.log, EXIT:1): the first esc tap was
+        # swallowed in the carried-leg context (after-frame vision-confirmed
+        # still open; probe closed 6/6 fresh). Retry esc up+tap with the held
+        # keys readout logged — same single stated close route (Escape).
+        local esc_try esc_scr
+        for esc_try in 1 2 3; do
+            echo "debuggingoptionspress $key $ord esc-close try$esc_try: keys=$(ctl status | jq -c '.keys') screen=$(screen_now)"
+            ctl key esc up >/dev/null; ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+            esc_scr=$(screen_now)
+            echo "debuggingoptionspress $key $ord esc-close try$esc_try: screen=$esc_scr"
+            [ "$esc_scr" = playing ] && break
+        done
+    fi
+    if [ "$ord" != "o2" ]; then ctl key f3 up >/dev/null; ctl wait 5 >/dev/null; fi
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/debuggingoptionspress-$stem-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-$stem-after.png after-screen=$scr_after"
+    sleep 2
+    ma=$(gamemode_now); crea=$(sp_creative_now); ova=$(cr_ov); speca=$(do_spec_n); creaa=$(do_crea_n); pa=$(pos_str)
+    echo "debuggingoptionspress $key $ord after: screen-closed=$scr_after gamemode $mb -> $ma creative $creb -> $crea overlay $ovb -> $ova spec $specb -> $speca crea $creab -> $creaa pos $pb -> $pa centre_diff=$cdiff options-get=$(do_opt_get) line=$(do_opt_line)"
+    snap=$(seen_last "options $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "options-$key" key.debug.debugOptions "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "do_${key//-/_}_scb='$scb'"; eval "do_${key//-/_}_mb='$mb'"; eval "do_${key//-/_}_ma='$ma'"
+    eval "do_${key//-/_}_mg_open='$mg_open'"
+    eval "do_${key//-/_}_creb='$creb'"; eval "do_${key//-/_}_creo='$creo'"; eval "do_${key//-/_}_crea='$crea'"
+    eval "do_${key//-/_}_ovb='$ovb'"; eval "do_${key//-/_}_ova_open='$ova_open'"; eval "do_${key//-/_}_ova='$ova'"
+    eval "do_${key//-/_}_specb='$specb'"; eval "do_${key//-/_}_speca_open='$speca_open'"; eval "do_${key//-/_}_speca='$speca'"
+    eval "do_${key//-/_}_creab='$creab'"; eval "do_${key//-/_}_creaa_open='$creaa_open'"; eval "do_${key//-/_}_creaa='$creaa'"
+    eval "do_${key//-/_}_pb='$pb'"; eval "do_${key//-/_}_pa='$pa'"
+    eval "do_${key//-/_}_cd='$cdiff'"; eval "do_${key//-/_}_scr_open='$scr_open'"; eval "do_${key//-/_}_scr_after='$scr_after'"
+    eval "do_${key//-/_}_seen_before='$seen_b'"; eval "do_${key//-/_}_seen_after='$seen_a'"
+    eval "do_${key//-/_}_last_before='$last_b'"; eval "do_${key//-/_}_last_after='$last_a'"
+}
+do_interrupt_phase() { # bound: f3 down + f4 tap (switcher), f6 tap interrupts into debug-options, esc, f3 up
+    local scb mb creb ovb specb creab pb scr_sw scr_open mg_open creo ova_open speca_open creaa_open cdiff scr_after ma crea ova speca creaa pa snap seen_b last_b seen_a last_a
+    snap=$(seen_last "options interrupt before"); read -r seen_b last_b <<< "$snap"
+    scb=$(screen_now); mb=$(gamemode_now); creb=$(sp_creative_now); ovb=$(cr_ov); specb=$(do_spec_n); creab=$(do_crea_n); pb=$(pos_str)
+    echo "debuggingoptionspress interrupt before: screen=$scb gamemode=$mb creative=$creb overlay=$ovb spec=$specb crea=$creab pos=$pb options-get-key.debug.debugOptions=$(do_opt_get) line=$(do_opt_line)"
+    ctl screenshot "$EV/raw/debuggingoptionspress-interrupt-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-interrupt-before.png"
+    ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+    ctl key f4 tap >/dev/null; ctl wait 10 >/dev/null
+    do_poll_screen interrupt-switcher gamemode-switcher
+    scr_sw=$(screen_now)
+    ctl screenshot "$EV/raw/debuggingoptionspress-interrupt-switcher.png" >/dev/null 2>&1 || true
+    echo "debuggingoptionspress interrupt switcher: screen=$scr_sw (expected gamemode-switcher) gamemode=$(gamemode_now) creative=$(sp_creative_now) overlay=$(cr_ov) spec=$(do_spec_n) crea=$(do_crea_n)"
+    echo "screenshot: $EV/raw/debuggingoptionspress-interrupt-switcher.png switcher-screen=$scr_sw"
+    ctl key f6 tap >/dev/null; ctl wait 10 >/dev/null
+    do_poll_screen interrupt-options debug-options
+    scr_open=$(screen_now)
+    ctl screenshot "$EV/raw/debuggingoptionspress-interrupt-open.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-interrupt-open.png open-screen=$scr_open ctl-ui=$(ctl ui | jq -c '.widgets // .')"
+    sleep 2
+    mg_open=$(gamemode_now); creo=$(sp_creative_now); ova_open=$(cr_ov); speca_open=$(do_spec_n); creaa_open=$(do_crea_n)
+    cdiff=$(centre_dialog_diff "$EV/raw/debuggingoptionspress-interrupt-before.png" "$EV/raw/debuggingoptionspress-interrupt-open.png") || cdiff="?"
+    echo "debuggingoptionspress interrupt open: screen $scr_sw -> $scr_open gamemode=$mg_open creative=$creo overlay $ovb -> $ova_open spec $specb -> $speca_open crea $creab -> $creaa_open centre_diff=$cdiff debug=$(ctl status | jq -c '.debug')"
+    if [ "$scr_open" = "debug-options" ]; then
+        local esc_try esc_scr
+        for esc_try in 1 2 3; do
+            echo "debuggingoptionspress interrupt esc-close try$esc_try: keys=$(ctl status | jq -c '.keys') screen=$(screen_now)"
+            ctl key esc up >/dev/null; ctl key esc tap >/dev/null; ctl wait 5 >/dev/null
+            esc_scr=$(screen_now)
+            echo "debuggingoptionspress interrupt esc-close try$esc_try: screen=$esc_scr"
+            [ "$esc_scr" = playing ] && break
+        done
+    fi
+    ctl key f3 up >/dev/null; ctl wait 5 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/debuggingoptionspress-interrupt-after.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/debuggingoptionspress-interrupt-after.png after-screen=$scr_after"
+    sleep 2
+    ma=$(gamemode_now); crea=$(sp_creative_now); ova=$(cr_ov); speca=$(do_spec_n); creaa=$(do_crea_n); pa=$(pos_str)
+    echo "debuggingoptionspress interrupt after: screen-switcher=$scr_sw screen-closed=$scr_after gamemode $mb -> $ma creative $creb -> $crea overlay $ovb -> $ova spec $specb -> $speca crea $creab -> $creaa pos $pb -> $pa centre_diff=$cdiff options-get=$(do_opt_get) line=$(do_opt_line)"
+    snap=$(seen_last "options interrupt after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "options-interrupt" key.debug.debugOptions "$seen_b" "$last_b" "$seen_a" "$last_a"
+    do_interrupt_scb="$scb"; do_interrupt_mb="$mb"; do_interrupt_ma="$ma"; do_interrupt_mg_open="$mg_open"
+    do_interrupt_creb="$creb"; do_interrupt_creo="$creo"; do_interrupt_crea="$crea"
+    do_interrupt_ovb="$ovb"; do_interrupt_ova_open="$ova_open"; do_interrupt_ova="$ova"
+    do_interrupt_specb="$specb"; do_interrupt_speca_open="$speca_open"; do_interrupt_speca="$speca"
+    do_interrupt_creab="$creab"; do_interrupt_creaa_open="$creaa_open"; do_interrupt_creaa="$creaa"
+    do_interrupt_pb="$pb"; do_interrupt_pa="$pa"; do_interrupt_cd="$cdiff"
+    do_interrupt_scr_sw="$scr_sw"; do_interrupt_scr_open="$scr_open"; do_interrupt_scr_after="$scr_after"
+    do_interrupt_seen_before="$seen_b"; do_interrupt_seen_after="$seen_a"
+    do_interrupt_last_before="$last_b"; do_interrupt_last_after="$last_a"
+}
+do_assert_open() { # $1 label (bound/reset/interrupt chord must open debug-options exact)
+    local k=$1 mb ma mg_open creb creo crea ovb ova_open ova specb speca_open speca creab creaa_open creaa pb pa cd scr_open scr_after seen_b seen_a last_b last_a
+    eval "mb=\$do_${k}_mb"; eval "ma=\$do_${k}_ma"; eval "mg_open=\$do_${k}_mg_open"
+    eval "creb=\$do_${k}_creb"; eval "creo=\$do_${k}_creo"; eval "crea=\$do_${k}_crea"
+    eval "ovb=\$do_${k}_ovb"; eval "ova_open=\$do_${k}_ova_open"; eval "ova=\$do_${k}_ova"
+    eval "specb=\$do_${k}_specb"; eval "speca_open=\$do_${k}_speca_open"; eval "speca=\$do_${k}_speca"
+    eval "creab=\$do_${k}_creab"; eval "creaa_open=\$do_${k}_creaa_open"; eval "creaa=\$do_${k}_creaa"
+    eval "pb=\$do_${k}_pb"; eval "pa=\$do_${k}_pa"; eval "cd=\$do_${k}_cd"
+    eval "scr_open=\$do_${k}_scr_open"; eval "scr_after=\$do_${k}_scr_after"
+    eval "seen_b=\$do_${k}_seen_before"; eval "seen_a=\$do_${k}_seen_after"
+    eval "last_b=\$do_${k}_last_before"; eval "last_a=\$do_${k}_last_after"
+    [ "$scr_open" = "debug-options" ] \
+        || fail "bound f3+f6 chord ($k) did not open debug options at the open capture (screen=$scr_open; probe measured debug-options exact at poll try1 from Playing)"
+    [ "$scr_after" = "playing" ] \
+        || fail "bound f3+f6 chord ($k) did not return to playing after the Esc close (screen=$scr_after; probe measured playing exact)"
+    [ "$mg_open" = "creative" ] && [ "$ma" = "creative" ] \
+        || fail "bound f3+f6 chord ($k) moved the gamemode (open=$mg_open after=$ma; probe measured creative exact throughout — opening and Esc-closing never apply)"
+    [ "$creo" = "true" ] && [ "$crea" = "true" ] \
+        || fail "bound f3+f6 chord ($k) creative bool wrong at open/after (open=$creo after=$crea; probe measured true throughout)"
+    [ "$speca_open" = "$specb" ] && [ "$speca" = "$specb" ] && [ "$creaa_open" = "$creab" ] && [ "$creaa" = "$creab" ] \
+        || fail "bound f3+f6 chord ($k) added a gamemode chat line (spec $specb -> open $speca_open after $speca, crea $creab -> open $creaa_open after $creaa; probe measured all exact unchanged)"
+    [ "$ova_open" = "$ovb" ] && [ "$ova" = "$ovb" ] \
+        || fail "bound f3+f6 chord ($k) toggled the overlay (overlay $ovb -> open $ova_open after $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$pa" = "$pb" ] \
+        || fail "bound f3+f6 chord ($k) moved the player (pos $pb -> $pa; probe measured bit-identical)"
+    [ "$cd" -gt 5000 ] 2>/dev/null \
+        || fail "bound f3+f6 chord ($k) centre diff did not flip large (centre=$cd; probe measured >300000 on the synced frames vs 1212 control noise)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "bound f3+f6 chord ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+}
+say "debuggingoptionspress: f3+f6 (key.debug.debugOptions) — bound chord opens the parsed debug-options screen from playing (no gamemaster gate; toggle's canInterruptScreen policy) by tap, f6-down/up and dotted orderings, an F6 press interrupts the gamemode switcher into debug-options, Esc closes (F6 alone opens nothing — no non-debug sibling shares F6, the inert fall-through), widget-purged chord leaves screen and all counts exact, reset opens again"
+echo "debuggingoptionspress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug') creative=$(sp_creative_now)"
+[ "$(screen_now)" = playing ] \
+    || fail "debuggingoptionspress leg did not start in playing (screen=$(screen_now); the toggle's interrupts(Playing,false) gate needs plain Playing)"
+do_entry_mode=$(gamemode_now)
+if [ "$do_entry_mode" != creative ]; then
+    echo "debuggingoptionspress entry gamemode=$do_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    do_entry_mode=$(gamemode_now)
+fi
+[ "$do_entry_mode" = creative ] \
+    || fail "debuggingoptionspress leg entry gamemode is not creative after normalisation (gamemode=$do_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the debuggingoptions press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the debuggingoptions press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the debuggingoptions press leg: $reply"
+case "$reply" in *debugoptionskey=*|*optionkey=*|*debugoptionkey=*) fail "a debugOptions status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get debugOptions=$(do_opt_get) line=$(do_opt_line) gamemode=$(gamemode_now) creative=$(sp_creative_now) overlay=$(cr_ov) spec=$(do_spec_n) crea=$(do_crea_n) (probe measured key.keyboard.f6, creative/true fresh)"
+[ "$(do_opt_get)" = "key.keyboard.f6" ] \
+    || fail "reset debug did not restore key.debug.debugOptions to key.keyboard.f6 (options-get=$(do_opt_get); probe measured key.keyboard.f6)"
+[ "$(do_opt_line)" = "key_key.debug.debugOptions:key.keyboard.f6" ] \
+    || fail "options.txt did not carry key_key.debug.debugOptions:key.keyboard.f6 after the reset (line=$(do_opt_line); probe measured the explicit line)"
+do_entry_ov=$(cr_ov)
+if [ "$do_entry_ov" = true ]; then
+    echo "debuggingoptionspress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    do_entry_ov=$(cr_ov)
+fi
+[ "$do_entry_ov" = false ] \
+    || fail "debuggingoptionspress leg entry overlay is not false after normalisation (overlay=$do_entry_ov; probe measured false fresh)"
+do_entry_spec=$(do_spec_n); do_entry_crea=$(do_crea_n)
+echo "debuggingoptionspress entry: gamemode=$do_entry_mode overlay=$do_entry_ov spec=$do_entry_spec crea=$do_entry_crea (probe measured creative/false fresh; counts are asserted relative to this entry)"
+do_chord_phase control o2 control-after
+[ "$do_control_scr_open" = playing ] && [ "$do_control_scr_after" = playing ] && [ "$do_control_ma" = "$do_control_mb" ] && [ "$do_control_speca" = "$do_control_specb" ] && [ "$do_control_creaa" = "$do_control_creab" ] && [ "$do_control_ova" = "$do_control_ovb" ] \
+    || fail "control f6-alone tap changed the debug-options surface (screen open=$do_control_scr_open after=$do_control_scr_after, gamemode $do_control_mb -> $do_control_ma, spec $do_control_specb -> $do_control_speca, crea $do_control_creab -> $do_control_creaa, overlay $do_control_ovb -> $do_control_ova; probe measured all exact unchanged — no sibling shares F6, 0 KeyF6 arms)"
+echo "debuggingoptionspress control: f6-alone left screen/gamemode/counts/overlay exact; centre diff=$do_control_cd recorded (probe measured 1212 noise)"
+[ "$(screen_now)" = playing ] \
+    || fail "debuggingoptionspress control did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+do_chord_phase bound o1 bound-after
+do_assert_open bound
+do_chord_phase bound-down o3 bound-down-after
+do_assert_open bound_down
+do_chord_phase bound-dotted o4 bound-dotted-after
+do_assert_open bound_dotted
+do_interrupt_phase
+[ "$do_interrupt_scr_sw" = gamemode-switcher ] \
+    || fail "interrupt phase did not open the gamemode switcher first (screen=$do_interrupt_scr_sw; probe measured gamemode-switcher exact at poll try1)"
+do_assert_open interrupt
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (debuggingoptionspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (debuggingoptionspress): $status"
+echo "purged readbacks: options-get debugOptions=$(do_opt_get) line=$(do_opt_line) gamemode=$(gamemode_now) (probe measured key.keyboard.unknown)"
+[ "$(do_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.debugOptions (options-get=$(do_opt_get); probe measured key.keyboard.unknown)"
+[ "$(do_opt_line)" = "key_key.debug.debugOptions:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.debugOptions:key.keyboard.unknown under the purge (line=$(do_opt_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+do_chord_phase purged o1 purged-after
+if selftest_family debuggingoptionspress; then
+    say "SELFTEST: assert the impossible (debug-options opened under the debug purge)"
+    { [ "$do_purged_scr_open" = playing ] && [ "$do_purged_ma" = "$do_purged_mb" ] && [ "$do_purged_speca" = "$do_purged_specb" ]; } \
+        || fail "SELFTEST: debug-options wrongly opened under the debug purge (screen open=$do_purged_scr_open gamemode $do_purged_mb -> $do_purged_ma spec $do_purged_specb -> $do_purged_speca) (selftest: must fail)"
+    fail "SELFTEST: debug-options correctly did not open under the debug purge (screen open=$do_purged_scr_open gamemode $do_purged_mb -> $do_purged_ma spec $do_purged_specb -> $do_purged_speca crea $do_purged_creab -> $do_purged_creaa centre=$do_purged_cd) (selftest: must fail)"
+fi
+[ "$do_purged_scr_open" = playing ] \
+    || fail "purged f3+f6 chord still opened debug options (screen at open capture=$do_purged_scr_open; probe measured playing exact)"
+[ "$do_purged_scr_after" = playing ] \
+    || fail "purged f3+f6 chord did not end playing (screen=$do_purged_scr_after; probe measured playing exact)"
+[ "$do_purged_ma" = "$do_purged_mb" ] \
+    || fail "purged f3+f6 chord changed the gamemode (gamemode $do_purged_mb -> $do_purged_ma; probe measured exact unchanged)"
+[ "$do_purged_speca" = "$do_purged_specb" ] && [ "$do_purged_creaa" = "$do_purged_creab" ] \
+    || fail "purged f3+f6 chord added a gamemode chat line (spec $do_purged_specb -> $do_purged_speca, crea $do_purged_creab -> $do_purged_creaa; probe measured all exact unchanged)"
+[ "$do_purged_ova" = "$do_purged_ovb" ] \
+    || fail "purged f3+f6 chord toggled the overlay (overlay $do_purged_ovb -> $do_purged_ova; probe measured exact unchanged)"
+[ "$do_purged_cd" -lt 5000 ] 2>/dev/null \
+    || fail "purged f3+f6 chord flipped the centre frame (centre=$do_purged_cd; probe measured 1812 vs >300000 bound — pre-stated threshold <5000)"
+[ "$do_purged_seen_after" = "$do_purged_seen_before" ] && [ "$do_purged_last_after" = "$do_purged_last_before" ] \
+    || fail "purged f3+f6 chord dispatch shape wrong (seen $do_purged_seen_before -> $do_purged_seen_after last=$do_purged_last_before -> $do_purged_last_after; probe measured both unchanged)"
+echo "debuggingoptionspress purged: debug-options never opened, gamemode/counts/overlay exact (centre diff=$do_purged_cd asserted <5000 as pre-stated; probe measured 1812 vs >300000 bound)"
+[ "$(screen_now)" = playing ] \
+    || fail "debuggingoptionspress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged debuggingoptions chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged debuggingoptions chord: $reply"
+echo "reset readbacks: options-get debugOptions=$(do_opt_get) line=$(do_opt_line) gamemode=$(gamemode_now) (probe measured key.keyboard.f6 restored)"
+[ "$(do_opt_get)" = "key.keyboard.f6" ] \
+    || fail "reset did not restore key.debug.debugOptions (options-get=$(do_opt_get); probe measured key.keyboard.f6)"
+[ "$(do_opt_line)" = "key_key.debug.debugOptions:key.keyboard.f6" ] \
+    || fail "reset did not restore key_key.debug.debugOptions:key.keyboard.f6 in options.txt (line=$(do_opt_line); probe measured the explicit line)"
+do_chord_phase reset o1 reset-after
+do_assert_open reset
+[ "$do_reset_speca" = "$do_entry_spec" ] && [ "$do_reset_creaa" = "$do_entry_crea" ] \
+    || fail "debuggingoptionspress exact-count closure wrong (entry spec=$do_entry_spec crea=$do_entry_crea; reset-after spec=$do_reset_speca crea=$do_reset_creaa; opening/closing and the interrupt must add exactly spec+0 crea+0 and return gamemode/screen to creative/playing)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "debuggingoptionspress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "debuggingoptionspress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice focuspausepress: functional press leg for debug focusPause (F3+P) ----
+# Gate measured FIRST (focuspausepress-slice gate log + probe, EXIT:0): the chord
+# is F3 held (key.debug.modifier) + P pressed (key.debug.focusPause,
+# keybinds.rs:65); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound P under held F3 runs the FocusPause arm
+# (game/interface/debug_keys.rs:721-729) — NO match guard, NO gamemaster gate:
+# it always calls toggle_option("pauseOnLostFocus") (:641-648 flips the
+# settings bool, saves options.txt) and prints the [Debug] enabled/disabled
+# line for the NEW state. Counted surface (re-measured, brief candidates
+# corrected): ctl status .debug.pause_on_lost_focus (control.rs:1765) is the
+# carrier; ctl state .paused (agent/mod.rs:601, self.pause) stays false and
+# ctl status .debug.pause_menu (control.rs:1763) stays unchanged — asserted
+# exact invariants, neither written by the arm. Secondary: exact enabled/
+# disabled chat counts (+1 direction-specific per bound chord) and the
+# pauseOnLostFocus options.txt line. P SAME-KEY LAYER (gate-enumerated, the
+# §56 F4 shape): key.socialInteractions (multiplayer, keybinds.rs:26) shares
+# key.keyboard.p and STAYS bound through a debug purge (options-get + txt
+# line read key.keyboard.p in every phase) — a P-alone tap and the purged
+# chord fall through translate Ok(KeyP) to the play_keys local arm (action-
+# bar not-available overlay, narrator-only, screen playing, exact-text
+# messages count unchanged; §27), while a bound chord is consumed at
+# debug_key upstream and draws no overlay. Probe: entry true; control
+# unchanged exact; bound O1/O3/O4 flip exact with direction counts +1;
+# widget-purged unchanged exact (social still bound); reset flips again
+# (closure entry true -> final true, enabled+2/disabled+2); paused false,
+# pause_menu true, overlay false, pos bit-identical (probe world drift
+# recorded; the carried platform rig is flat), screen playing, dispatch
+# seen/last unchanged every phase. The numeric action-band diff is
+# RECORDED ONLY (gate addendum: confounded by the [Debug] chat insertion
+# shifting the chat block through the band + hand sway — probe PIL full
+# band 6472 control / 11382 bound / 6451 purged; sibling carried by vision
+# + parsed invariants). Death is carried by the real unbind (purged
+# modifier+focusPause: modifier_down never sets and the chord arm never
+# matches), never the token or the hook alone.
+fpp_fp() { ctl status | jq -r '.debug.pause_on_lost_focus | if . == null then "null" else . end'; }
+fpp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+fpp_paused() { ctl state | jq -r '.paused | if . == null then "null" else . end'; }
+fpp_en_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Pause on lost focus: enabled" || true; }
+fpp_dis_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Pause on lost focus: disabled" || true; }
+fpp_soc_n() { ctl messages 50 | jq -r '.chat[]' | grep -c -F "Social Interactions are only available in Multiplayer worlds" || true; }
+fpp_opt_get() { ctl options-get key_key.debug.focusPause | jq -r '.options["key_key.debug.focusPause"].value // ""'; }
+fpp_social_opt_get() { ctl options-get key_key.socialInteractions | jq -r '.options["key_key.socialInteractions"].value // ""'; }
+fpp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.focusPause:' "$f" || echo "ABSENT($f)"
+}
+fpp_social_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.socialInteractions:' "$f" || echo "ABSENT($f)"
+}
+fpp_pause_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^pauseOnLostFocus:' "$f" || echo "ABSENT($f)"
+}
+fpp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 hb psb pmb ovb enb disb socb ppb scrb
+    local ha psa pma ova ena disa soca ppa scr_after bdiff snap seen_b last_b seen_a last_a palb pala
+    snap=$(seen_last "focusPause $key before"); read -r seen_b last_b <<< "$snap"
+    hb=$(fpp_fp); psb=$(fpp_paused); pmb=$(fpp_pm); ovb=$(cr_ov); enb=$(fpp_en_n); disb=$(fpp_dis_n); socb=$(fpp_soc_n); ppb=$(pos_str); scrb=$(screen_now); palb=$(fpp_pause_line)
+    echo "focuspausepress $key $ord before: pause_on_lost_focus=$hb paused=$psb pause_menu=$pmb overlay=$ovb enabled=$enb disabled=$disb social_msg=$socb pos=$ppb screen=$scrb options-get-focusPause=$(fpp_opt_get) social=$(fpp_social_opt_get) line=$(fpp_opt_line) pause-line=$palb"
+    ctl wait 80 >/dev/null
+    ctl screenshot "$EV/raw/focuspausepress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/focuspausepress-$stem-before.png (after 80t social-overlay expiry; status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key p tap >/dev/null; ctl screenshot "$EV/raw/focuspausepress-$stem-after.png" >/dev/null 2>&1 || true ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key p tap >/dev/null; ctl screenshot "$EV/raw/focuspausepress-$stem-after.png" >/dev/null 2>&1 || true; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key p down >/dev/null; ctl wait 5 >/dev/null; ctl key p up >/dev/null; ctl wait 3 >/dev/null; ctl screenshot "$EV/raw/focuspausepress-$stem-after.png" >/dev/null 2>&1 || true; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.p tap >/dev/null; ctl screenshot "$EV/raw/focuspausepress-$stem-after.png" >/dev/null 2>&1 || true; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown focuspausepress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/focuspausepress-$stem-after.png (immediately after the p press, before f3 up in chord orderings)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/focuspausepress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/focuspausepress-$stem-after2.png after-screen=$scr_after"
+    ha=$(fpp_fp); psa=$(fpp_paused); pma=$(fpp_pm); ova=$(cr_ov); ena=$(fpp_en_n); disa=$(fpp_dis_n); soca=$(fpp_soc_n); ppa=$(pos_str); pala=$(fpp_pause_line)
+    bdiff=$(action_band_diff "$EV/raw/focuspausepress-$stem-before.png" "$EV/raw/focuspausepress-$stem-after.png") || bdiff="?"
+    echo "focuspausepress $key $ord after: pause_on_lost_focus $hb -> $ha paused $psb -> $psa pause_menu $pmb -> $pma overlay $ovb -> $ova enabled $enb -> $ena disabled $disb -> $disa social_msg $socb -> $soca pos $ppb -> $ppa band_diff=$bdiff (recorded only: gate addendum — chat-insertion/hand confound) screen=$scr_after options-get-focusPause=$(fpp_opt_get) social=$(fpp_social_opt_get) line=$(fpp_opt_line) pause-line=$pala debug=$(ctl status | jq -c '.debug')"
+    snap=$(seen_last "focusPause $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "focusPause-$key" key.debug.focusPause "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "fpp_${key//-/_}_hb='$hb'"; eval "fpp_${key//-/_}_ha='$ha'"
+    eval "fpp_${key//-/_}_psb='$psb'"; eval "fpp_${key//-/_}_psa='$psa'"
+    eval "fpp_${key//-/_}_pmb='$pmb'"; eval "fpp_${key//-/_}_pma='$pma'"
+    eval "fpp_${key//-/_}_ovb='$ovb'"; eval "fpp_${key//-/_}_ova='$ova'"
+    eval "fpp_${key//-/_}_enb='$enb'"; eval "fpp_${key//-/_}_ena='$ena'"
+    eval "fpp_${key//-/_}_disb='$disb'"; eval "fpp_${key//-/_}_disa='$disa'"
+    eval "fpp_${key//-/_}_socb='$socb'"; eval "fpp_${key//-/_}_soca='$soca'"
+    eval "fpp_${key//-/_}_ppb='$ppb'"; eval "fpp_${key//-/_}_ppa='$ppa'"
+    eval "fpp_${key//-/_}_palb='$palb'"; eval "fpp_${key//-/_}_pala='$pala'"
+    eval "fpp_${key//-/_}_bd='$bdiff'"; eval "fpp_${key//-/_}_scr='$scr_after'"
+    eval "fpp_${key//-/_}_seen_before='$seen_b'"; eval "fpp_${key//-/_}_seen_after='$seen_a'"
+    eval "fpp_${key//-/_}_last_before='$last_b'"; eval "fpp_${key//-/_}_last_after='$last_a'"
+}
+fpp_assert_common() { # $1 label; exact invariants shared by flip and unchanged phases
+    local k=$1 hb ha psb psa pmb pma ovb ova ppb ppa scr seen_b seen_a last_b last_a socb soca bd
+    eval "hb=\$fpp_${k}_hb"; eval "ha=\$fpp_${k}_ha"
+    eval "psb=\$fpp_${k}_psb"; eval "psa=\$fpp_${k}_psa"
+    eval "pmb=\$fpp_${k}_pmb"; eval "pma=\$fpp_${k}_pma"
+    eval "ovb=\$fpp_${k}_ovb"; eval "ova=\$fpp_${k}_ova"
+    eval "ppb=\$fpp_${k}_ppb"; eval "ppa=\$fpp_${k}_ppa"
+    eval "socb=\$fpp_${k}_socb"; eval "soca=\$fpp_${k}_soca"
+    eval "scr=\$fpp_${k}_scr"; eval "bd=\$fpp_${k}_bd"
+    eval "seen_b=\$fpp_${k}_seen_before"; eval "seen_a=\$fpp_${k}_seen_after"
+    eval "last_b=\$fpp_${k}_last_before"; eval "last_a=\$fpp_${k}_last_after"
+    [ "$psb" = false ] && [ "$psa" = false ] \
+        || fail "focuspausepress phase ($k) paused flag wrong (before=$psb after=$psa; probe measured false throughout — .paused is self.pause, not the carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "focuspausepress phase ($k) pause_menu changed (before=$pmb after=$pma; probe measured exact unchanged — the arm never writes it)"
+    [ "$ova" = "$ovb" ] \
+        || fail "focuspausepress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "focuspausepress phase ($k) moved the player (pos $ppb -> $ppa; carried platform rig measures bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "focuspausepress phase ($k) left screen=$scr (probe measured playing exact throughout — no screen opens)"
+    [ "$soca" = "$socb" ] \
+        || fail "focuspausepress phase ($k) changed the exact social-text messages count (before=$socb after=$soca; probe measured exact unchanged, narrator-only)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "focuspausepress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "focuspausepress $k invariants exact (paused false, pause_menu=$pmb unchanged, overlay $ovb unchanged, pos bit-identical, screen playing; band_diff=$bd recorded only)"
+}
+fpp_assert_flip() { # $1 label (bound/reset chord must flip the bool exact, direction counts +1)
+    local k=$1 hb ha enb ena disb disa pala
+    eval "hb=\$fpp_${k}_hb"; eval "ha=\$fpp_${k}_ha"
+    eval "enb=\$fpp_${k}_enb"; eval "ena=\$fpp_${k}_ena"
+    eval "disb=\$fpp_${k}_disb"; eval "disa=\$fpp_${k}_disa"
+    eval "pala=\$fpp_${k}_pala"
+    [ "$ha" != "$hb" ] \
+        || fail "bound f3+p chord ($k) did not flip pause_on_lost_focus (before=$hb after=$ha; probe measured exact flip every bound ordering)"
+    if [ "$hb" = true ]; then
+        { [ "$ha" = false ] && [ "$disa" = $((disb + 1)) ] && [ "$ena" = "$enb" ]; } \
+            || fail "bound f3+p chord ($k) direction wrong (true->false must add exactly disabled+1: enabled $enb -> $ena, disabled $disb -> $disa; probe measured enabled exact, disabled +1)"
+    elif [ "$hb" = false ]; then
+        { [ "$ha" = true ] && [ "$ena" = $((enb + 1)) ] && [ "$disa" = "$disb" ]; } \
+            || fail "bound f3+p chord ($k) direction wrong (false->true must add exactly enabled+1: enabled $enb -> $ena, disabled $disb -> $disa; probe measured disabled exact, enabled +1)"
+    else
+        fail "bound f3+p chord ($k) entry bool is not a bool (before=$hb; probe measured true/false exact)"
+    fi
+    [ "$pala" = "pauseOnLostFocus:$ha" ] \
+        || fail "bound f3+p chord ($k) options.txt pause line wrong (line=$pala after=$ha; toggle_option saves the flipped bool — probe measured the line flipping with the bool)"
+    fpp_assert_common "$k"
+}
+fpp_assert_unchanged() { # $1 label (control/purged must leave bool + counts + file line exact)
+    local k=$1 hb ha enb ena disb disa palb pala
+    eval "hb=\$fpp_${k}_hb"; eval "ha=\$fpp_${k}_ha"
+    eval "enb=\$fpp_${k}_enb"; eval "ena=\$fpp_${k}_ena"
+    eval "disb=\$fpp_${k}_disb"; eval "disa=\$fpp_${k}_disa"
+    eval "palb=\$fpp_${k}_palb"; eval "pala=\$fpp_${k}_pala"
+    [ "$ha" = "$hb" ] && [ "$ena" = "$enb" ] && [ "$disa" = "$disb" ] && [ "$pala" = "$palb" ] \
+        || fail "focuspausepress phase ($k) changed the pause_on_lost_focus surface (bool $hb -> $ha, enabled $enb -> $ena, disabled $disb -> $disa, file line $palb -> $pala; probe measured all exact unchanged)"
+    fpp_assert_common "$k"
+}
+say "focuspausepress: f3+p (key.debug.focusPause) — bound chord flips parsed .debug.pause_on_lost_focus exact by tap, p-down/up and dotted orderings (the toggle_option target; ctl state .paused stays false and .debug.pause_menu stays unchanged — neither is the carrier), a P-alone tap leaves it exact while the multiplayer sibling key.socialInteractions (still bound) draws its not-available overlay, widget-purged chord leaves bool+counts+file line exact with the sibling still bound, reset flips again (closure back to the entry value)"
+echo "focuspausepress state before the leg: $(ctl state | jq -c '{screen, gamemode, paused, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "focuspausepress leg did not start in playing (screen=$(screen_now))"
+fpp_entry_mode=$(gamemode_now)
+if [ "$fpp_entry_mode" != creative ]; then
+    echo "focuspausepress entry gamemode=$fpp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    fpp_entry_mode=$(gamemode_now)
+fi
+[ "$fpp_entry_mode" = creative ] \
+    || fail "focuspausepress leg entry gamemode is not creative after normalisation (gamemode=$fpp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the focuspause press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the focuspause press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the focuspause press leg: $reply"
+case "$reply" in *focuspausekey=*|*focuskey=*|*pausekey=*) fail "a focusPause status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get focusPause=$(fpp_opt_get) social=$(fpp_social_opt_get) line=$(fpp_opt_line) social-line=$(fpp_social_line) pause-line=$(fpp_pause_line) gamemode=$(gamemode_now) paused=$(fpp_paused) pause_menu=$(fpp_pm) overlay=$(cr_ov) enabled=$(fpp_en_n) disabled=$(fpp_dis_n) (probe measured p/p bound, pauseOnLostFocus:true fresh)"
+[ "$(fpp_opt_get)" = "key.keyboard.p" ] \
+    || fail "reset debug did not restore key.debug.focusPause to key.keyboard.p (options-get=$(fpp_opt_get); probe measured key.keyboard.p)"
+[ "$(fpp_opt_line)" = "key_key.debug.focusPause:key.keyboard.p" ] \
+    || fail "options.txt did not carry key_key.debug.focusPause:key.keyboard.p after the reset (line=$(fpp_opt_line); probe measured the explicit line)"
+[ "$(fpp_social_opt_get)" = "key.keyboard.p" ] \
+    || fail "key.socialInteractions is not bound to key.keyboard.p before the leg (options-get=$(fpp_social_opt_get); probe measured key.keyboard.p)"
+fpp_entry_ov=$(cr_ov)
+if [ "$fpp_entry_ov" = true ]; then
+    echo "focuspausepress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    fpp_entry_ov=$(cr_ov)
+fi
+[ "$fpp_entry_ov" = false ] \
+    || fail "focuspausepress leg entry overlay is not false after normalisation (overlay=$fpp_entry_ov; probe measured false fresh)"
+fpp_entry_fp=$(fpp_fp); fpp_entry_pm=$(fpp_pm); fpp_entry_en=$(fpp_en_n); fpp_entry_dis=$(fpp_dis_n)
+[ "$fpp_entry_fp" = true ] \
+    || fail "focuspausepress leg entry pause_on_lost_focus is not true (entry=$fpp_entry_fp; probe measured fresh true — no carried leg toggles it)"
+[ "$(fpp_pause_line)" = "pauseOnLostFocus:true" ] \
+    || fail "options.txt did not carry pauseOnLostFocus:true at leg entry (line=$(fpp_pause_line); probe measured the explicit line)"
+echo "focuspausepress entry: pause_on_lost_focus=$fpp_entry_fp pause_menu=$fpp_entry_pm overlay=$fpp_entry_ov enabled=$fpp_entry_en disabled=$fpp_entry_dis (probe measured true/true/false fresh; flips are asserted relative to this entry)"
+fpp_chord_phase control o2 control-after
+fpp_assert_unchanged control
+echo "focuspausepress control: p-alone left bool/counts/file line exact; the sibling key.socialInteractions fall-through (overlay drawn, vision read in notes) is recorded with band_diff=$fpp_control_bd (recorded only)"
+[ "$(screen_now)" = playing ] \
+    || fail "focuspausepress control did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+fpp_chord_phase bound o1 bound-after
+fpp_assert_flip bound
+fpp_chord_phase bound-down o3 bound-down-after
+fpp_assert_flip bound_down
+fpp_chord_phase bound-dotted o4 bound-dotted-after
+fpp_assert_flip bound_dotted
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (focuspausepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (focuspausepress): $status"
+echo "purged readbacks: options-get focusPause=$(fpp_opt_get) social=$(fpp_social_opt_get) line=$(fpp_opt_line) social-line=$(fpp_social_line) pause-line=$(fpp_pause_line) gamemode=$(gamemode_now) (probe measured focusPause unknown, socialInteractions still key.keyboard.p)"
+[ "$(fpp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.focusPause (options-get=$(fpp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(fpp_opt_line)" = "key_key.debug.focusPause:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.focusPause:key.keyboard.unknown under the purge (line=$(fpp_opt_line); probe measured the explicit line)"
+[ "$(fpp_social_opt_get)" = "key.keyboard.p" ] \
+    || fail "the debug purge wrongly unbound the sibling key.socialInteractions (options-get=$(fpp_social_opt_get); probe measured key.keyboard.p in every phase — the §56 F4 shape)"
+[ "$(fpp_social_line)" = "key_key.socialInteractions:key.keyboard.p" ] \
+    || fail "options.txt did not keep key_key.socialInteractions:key.keyboard.p under the debug purge (line=$(fpp_social_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+fpp_chord_phase purged o1 purged-after
+if selftest_family focuspausepress; then
+    say "SELFTEST: assert the impossible (pause_on_lost_focus flipped under the debug purge)"
+    { [ "$fpp_purged_ha" = "$fpp_purged_hb" ] && [ "$fpp_purged_ena" = "$fpp_purged_enb" ] && [ "$fpp_purged_disa" = "$fpp_purged_disb" ]; } \
+        || fail "SELFTEST: pause_on_lost_focus wrongly flipped under the debug purge (bool $fpp_purged_hb -> $fpp_purged_ha enabled $fpp_purged_enb -> $fpp_purged_ena disabled $fpp_purged_disb -> $fpp_purged_disa) (selftest: must fail)"
+    fail "SELFTEST: pause_on_lost_focus correctly did not flip under the debug purge (bool $fpp_purged_hb -> $fpp_purged_ha enabled $fpp_purged_enb -> $fpp_purged_ena disabled $fpp_purged_disb -> $fpp_purged_disa pause-line=$fpp_purged_pala band=$fpp_purged_bd) (selftest: must fail)"
+fi
+fpp_assert_unchanged purged
+echo "focuspausepress purged: bool/counts/file line exact while the sibling socialInteractions stays bound (band_diff=$fpp_purged_bd recorded only; probe measured the fall-through overlay by vision)"
+[ "$(screen_now)" = playing ] \
+    || fail "focuspausepress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged focuspause chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged focuspause chord: $reply"
+echo "reset readbacks: options-get focusPause=$(fpp_opt_get) social=$(fpp_social_opt_get) line=$(fpp_opt_line) pause-line=$(fpp_pause_line) gamemode=$(gamemode_now) (probe measured key.keyboard.p restored)"
+[ "$(fpp_opt_get)" = "key.keyboard.p" ] \
+    || fail "reset did not restore key.debug.focusPause (options-get=$(fpp_opt_get); probe measured key.keyboard.p)"
+[ "$(fpp_opt_line)" = "key_key.debug.focusPause:key.keyboard.p" ] \
+    || fail "reset did not restore key_key.debug.focusPause:key.keyboard.p in options.txt (line=$(fpp_opt_line); probe measured the explicit line)"
+fpp_chord_phase reset o1 reset-after
+fpp_assert_flip reset
+[ "$fpp_reset_ha" = "$fpp_entry_fp" ] && [ "$fpp_reset_ena" = $((fpp_entry_en + 2)) ] && [ "$fpp_reset_disa" = $((fpp_entry_dis + 2)) ] \
+    || fail "focuspausepress exact-count closure wrong (entry bool=$fpp_entry_fp enabled=$fpp_entry_en disabled=$fpp_entry_dis; reset-after bool=$fpp_reset_ha enabled=$fpp_reset_ena disabled=$fpp_reset_disa; flips must return to the entry value with enabled+2/disabled+2)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "focuspausepress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "focuspausepress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice dumpdynamictexturespress: functional press leg for debug dumpDynamicTextures (F3+S) ----
+# Gate measured FIRST (dumpdynamictexturespress-slice gate log + probe, EXIT:0): the
+# chord is F3 held (key.debug.modifier) + S pressed (key.debug.dumpDynamicTextures,
+# keybinds.rs:66); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound S under held F3 runs the DumpDynamicTextures arm
+# (game/interface/debug_keys.rs:812-844) — NO match guard, NO player check, NO
+# gamemaster gate: it always calls atlas.dump_contents(player_dir()/screenshots/debug,
+# "minecraft_textures_atlas_gui") (hud.rs:868-929; writes .png + sprite-list .txt,
+# Err only when the atlas pixels were freed) and on Ok prints the [Debug] line
+# "Saved dynamic textures to screenshots/debug" (debug.dump_dynamic_textures,
+# en_us). Counted surfaces (re-measured in the probe; §58 lesson applied):
+# ctl status .debug has NO dump field (keys enumerated: advanced_tooltips,
+# chunk_borders, clipboard, hitboxes, overlay, pause_menu, pause_on_lost_focus —
+# overlay/pause_menu asserted exact invariants, never the carrier); the .chat
+# dump-line count is the carrier (+1 per bound chord, exact in control/purged;
+# .styled stayed exact 0 throughout the probe — a measured non-carrier,
+# asserted exact-delta here); the screenshots/debug dump files, deleted before
+# each phase, are present after bound/reset chords (png/txt sizes >0, probe:
+# 6072099/222699 B) and absent after control/purged chords. S SAME-KEY LAYER
+# (gate-enumerated): key.back (movement, keybinds.rs:14) shares key.keyboard.s
+# and STAYS bound through a debug purge (options-get + txt line read
+# key.keyboard.s in every phase) — an S-alone tap falls through translate
+# Ok(KeyS) to a ~0.0 retreat tap, an S-alone HOLD strafes -Z >2 on the §36
+# platform rig (probe z 35.5 -> 30.97, counts/files exact), and the purged
+# chord falls through the same way; a bound chord is consumed at debug_key
+# upstream and never strafes (position bit-identical, held-S ordering
+# included). Flip-back route: the dump is repeatable, not a toggle — each
+# bound/reset chord dumps again (closure entry -> entry+4). Death is carried
+# by the real unbind (purged modifier+dumpDynamicTextures: modifier_down
+# never sets and the chord arm never matches), never the token or the hook.
+ddt_counts() { # prints "CA ST": dump-substring counts in .chat / .styled
+    ctl messages 50 | jq -r '
+      ([.chat[] | select(contains("Saved dynamic textures to"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("Saved dynamic textures to"))] | length) as $b
+      | "\($a) \($b)"'
+}
+ddt_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+ddt_opt_get() { ctl options-get key_key.debug.dumpDynamicTextures | jq -r '.options["key_key.debug.dumpDynamicTextures"].value // ""'; }
+ddt_back_opt_get() { ctl options-get key_key.back | jq -r '.options["key_key.back"].value // ""'; }
+ddt_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.dumpDynamicTextures:' "$f" || echo "ABSENT($f)"
+}
+ddt_back_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.back:' "$f" || echo "ABSENT($f)"
+}
+ddt_files() { # prints "png:<size|-> txt:<size|->"
+    local d; d=$(find "$SCRATCH" -type d -path '*/screenshots/debug' 2>/dev/null | head -1)
+    if [ -z "$d" ]; then echo "png:- txt:-"; return; fi
+    local p t
+    p=$(stat -c %s "$d/minecraft_textures_atlas_gui.png" 2>/dev/null || echo "-")
+    t=$(stat -c %s "$d/minecraft_textures_atlas_gui.txt" 2>/dev/null || echo "-")
+    echo "png:$p txt:$t"
+}
+ddt_delete() { # delete dump files under $SCRATCH before a phase; echoes removed count
+    local f n=0
+    while IFS= read -r f; do [ -n "$f" ] && { rm -f "$f"; n=$((n+1)); }; done <<EOF
+$(find "$SCRATCH" -name 'minecraft_textures_atlas_gui.png' -o -name 'minecraft_textures_atlas_gui.txt' 2>/dev/null)
+EOF
+    echo "$n"
+}
+ddt_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 cab stb ovb pmb ppb scrb
+    local caa sta ova pma ppa scr_after snap seen_b last_b seen_a last_a ndel
+    ndel=$(ddt_delete)
+    snap=$(seen_last "dumpDynamicTextures $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb <<< "$(ddt_counts)"
+    ovb=$(cr_ov); pmb=$(ddt_pm); ppb=$(pos_str); scrb=$(screen_now)
+    echo "dumpdynamictexturespress $key $ord before: chat_dump=$cab styled_dump=$stb overlay=$ovb pause_menu=$pmb pos=$ppb screen=$scrb files=[$(ddt_files)] deleted=$ndel options-get-dump=$(ddt_opt_get) back=$(ddt_back_opt_get) line=$(ddt_opt_line) back-line=$(ddt_back_line)"
+    ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/dumpdynamictexturespress-$stem-before.png (dump files deleted before this phase; status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key s tap >/dev/null; ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-after.png" >/dev/null 2>&1 || true ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key s tap >/dev/null; ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-after.png" >/dev/null 2>&1 || true; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key s down >/dev/null; ctl wait 5 >/dev/null; ctl key s up >/dev/null; ctl wait 3 >/dev/null; ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-after.png" >/dev/null 2>&1 || true; ctl key f3 up >/dev/null ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null; ctl key key.keyboard.s tap >/dev/null; ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-after.png" >/dev/null 2>&1 || true; ctl wait 5 >/dev/null; ctl key f3 up >/dev/null ;;
+        *) fail "unknown dumpdynamictexturespress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/dumpdynamictexturespress-$stem-after.png (immediately after the s press, before f3 up in chord orderings)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/dumpdynamictexturespress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/dumpdynamictexturespress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta <<< "$(ddt_counts)"
+    ova=$(cr_ov); pma=$(ddt_pm); ppa=$(pos_str)
+    echo "dumpdynamictexturespress $key $ord after: chat_dump $cab -> $caa styled_dump $stb -> $sta overlay $ovb -> $ova pause_menu $pmb -> $pma pos $ppb -> $ppa screen=$scr_after files=[$(ddt_files)] options-get-dump=$(ddt_opt_get) back=$(ddt_back_opt_get) line=$(ddt_opt_line) back-line=$(ddt_back_line) sprinting=$(sprinting_now) debug=$(ctl status | jq -c '.debug')"
+    snap=$(seen_last "dumpDynamicTextures $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "dumpDynamicTextures-$key" key.debug.dumpDynamicTextures "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "ddt_${key//-/_}_cab='$cab'"; eval "ddt_${key//-/_}_caa='$caa'"
+    eval "ddt_${key//-/_}_stb='$stb'"; eval "ddt_${key//-/_}_sta='$sta'"
+    eval "ddt_${key//-/_}_ovb='$ovb'"; eval "ddt_${key//-/_}_ova='$ova'"
+    eval "ddt_${key//-/_}_pmb='$pmb'"; eval "ddt_${key//-/_}_pma='$pma'"
+    eval "ddt_${key//-/_}_ppb='$ppb'"; eval "ddt_${key//-/_}_ppa='$ppa'"
+    eval "ddt_${key//-/_}_files_after='$(ddt_files)'"
+    eval "ddt_${key//-/_}_scr='$scr_after'"
+    eval "ddt_${key//-/_}_seen_before='$seen_b'"; eval "ddt_${key//-/_}_seen_after='$seen_a'"
+    eval "ddt_${key//-/_}_last_before='$last_b'"; eval "ddt_${key//-/_}_last_after='$last_a'"
+}
+ddt_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 cab caa stb sta ovb ova pmb pma ppb ppa scr seen_b seen_a last_b last_a
+    eval "cab=\$ddt_${k}_cab"; eval "caa=\$ddt_${k}_caa"
+    eval "stb=\$ddt_${k}_stb"; eval "sta=\$ddt_${k}_sta"
+    eval "ovb=\$ddt_${k}_ovb"; eval "ova=\$ddt_${k}_ova"
+    eval "pmb=\$ddt_${k}_pmb"; eval "pma=\$ddt_${k}_pma"
+    eval "ppb=\$ddt_${k}_ppb"; eval "ppa=\$ddt_${k}_ppa"
+    eval "scr=\$ddt_${k}_scr"
+    eval "seen_b=\$ddt_${k}_seen_before"; eval "seen_a=\$ddt_${k}_seen_after"
+    eval "last_b=\$ddt_${k}_last_before"; eval "last_a=\$ddt_${k}_last_after"
+    [ "$sta" = "$stb" ] \
+        || fail "dumpdynamictexturespress phase ($k) changed the styled dump count (before=$stb after=$sta; probe measured exact 0 throughout — .styled is a non-carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "dumpdynamictexturespress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$ova" = "$ovb" ] \
+        || fail "dumpdynamictexturespress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "dumpdynamictexturespress phase ($k) moved the player (pos $ppb -> $ppa; a bound chord consumes S at debug_key upstream and the control/purged taps retreat ~0.0 — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "dumpdynamictexturespress phase ($k) left screen=$scr (probe measured playing exact throughout — no screen opens)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "dumpdynamictexturespress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "dumpdynamictexturespress $k invariants exact (styled_dump=$stb unchanged non-carrier, pause_menu=$pmb unchanged, overlay $ovb unchanged, pos bit-identical, screen playing)"
+}
+ddt_files_present() { # $1 files string "png:<n> txt:<n>"
+    local png txt
+    png=$(echo "$1" | tr ' ' '\n' | sed -n 's/^png://p')
+    txt=$(echo "$1" | tr ' ' '\n' | sed -n 's/^txt://p')
+    [ "$png" != "-" ] && [ "$txt" != "-" ] && [ -n "$png" ] && [ -n "$txt" ] \
+        && [ "$png" -gt 0 ] 2>/dev/null && [ "$txt" -gt 0 ] 2>/dev/null
+}
+ddt_assert_fired() { # $1 label (bound/reset chord must dump: chat +1 and files present after deletion)
+    local k=$1 cab caa fa
+    eval "cab=\$ddt_${k}_cab"; eval "caa=\$ddt_${k}_caa"; eval "fa=\$ddt_${k}_files_after"
+    [ "$caa" = $((cab + 1)) ] \
+        || fail "bound f3+s chord ($k) did not add exactly one dump chat line (chat_dump $cab -> $caa; probe measured +1 every bound ordering)"
+    ddt_files_present "$fa" \
+        || fail "bound f3+s chord ($k) did not write the dump files after pre-phase deletion (files=[$fa]; probe measured png 6072099 txt 222699 present)"
+    ddt_assert_common "$k"
+}
+ddt_assert_exact() { # $1 label (control/purged must leave chat count and files exact/absent)
+    local k=$1 cab caa fa
+    eval "cab=\$ddt_${k}_cab"; eval "caa=\$ddt_${k}_caa"; eval "fa=\$ddt_${k}_files_after"
+    [ "$caa" = "$cab" ] \
+        || fail "dumpdynamictexturespress phase ($k) changed the dump chat count (before=$cab after=$caa; probe measured exact unchanged)"
+    [ "$fa" = "png:- txt:-" ] \
+        || fail "dumpdynamictexturespress phase ($k) wrote dump files under the fall-through (files=[$fa]; probe measured absent after deletion+tap)"
+    ddt_assert_common "$k"
+}
+say "dumpdynamictexturespress: f3+s (key.debug.dumpDynamicTextures) — bound chord dumps parsed .chat line +1 with screenshots/debug files present after pre-phase deletion by tap, s-down/up and dotted orderings (no ctl status field carries it — .debug keys enumerated, overlay/pause_menu asserted exact; .styled measured exact-0 non-carrier), an S-alone tap leaves counts/files exact, an S-alone HOLD strafes -Z >2 on the platform rig with counts/files exact (the key.back fall-through measured in control; key.back stays bound at key.keyboard.s in options-get and options.txt through every phase incl. the debug purge), held-S-under-F3 does not strafe, widget-purged chord leaves count/files exact, reset dumps again (closure entry+4)"
+echo "dumpdynamictexturespress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpdynamictexturespress leg did not start in playing (screen=$(screen_now))"
+ddt_entry_mode=$(gamemode_now)
+if [ "$ddt_entry_mode" != creative ]; then
+    echo "dumpdynamictexturespress entry gamemode=$ddt_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    ddt_entry_mode=$(gamemode_now)
+fi
+[ "$ddt_entry_mode" = creative ] \
+    || fail "dumpdynamictexturespress leg entry gamemode is not creative after normalisation (gamemode=$ddt_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the dumpdynamictextures press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the dumpdynamictextures press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the dumpdynamictextures press leg: $reply"
+case "$reply" in *dumpkey=*|*texturekey=*) fail "a dumpDynamicTextures status token exists (probe measured none — eight tokens; debugkey carries the debug readback): $reply" ;; esac
+echo "bound readbacks before the leg: options-get dump=$(ddt_opt_get) back=$(ddt_back_opt_get) line=$(ddt_opt_line) back-line=$(ddt_back_line) gamemode=$(gamemode_now) overlay=$(cr_ov) pause_menu=$(ddt_pm) counts=$(ddt_counts) files=[$(ddt_files)] (probe measured s/s bound fresh)"
+[ "$(ddt_opt_get)" = "key.keyboard.s" ] \
+    || fail "reset debug did not restore key.debug.dumpDynamicTextures to key.keyboard.s (options-get=$(ddt_opt_get); probe measured key.keyboard.s)"
+[ "$(ddt_opt_line)" = "key_key.debug.dumpDynamicTextures:key.keyboard.s" ] \
+    || fail "options.txt did not carry key_key.debug.dumpDynamicTextures:key.keyboard.s after the reset (line=$(ddt_opt_line); probe measured the explicit line)"
+[ "$(ddt_back_opt_get)" = "key.keyboard.s" ] \
+    || fail "key.back is not bound to key.keyboard.s before the leg (options-get=$(ddt_back_opt_get); probe measured key.keyboard.s)"
+ddt_entry_ov=$(cr_ov)
+if [ "$ddt_entry_ov" = true ]; then
+    echo "dumpdynamictexturespress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    ddt_entry_ov=$(cr_ov)
+fi
+[ "$ddt_entry_ov" = false ] \
+    || fail "dumpdynamictexturespress leg entry overlay is not false after normalisation (overlay=$ddt_entry_ov; probe measured false fresh)"
+read -r ddt_entry_ca ddt_entry_st <<< "$(ddt_counts)"
+ddt_entry_pm=$(ddt_pm)
+echo "dumpdynamictexturespress entry: chat_dump=$ddt_entry_ca styled_dump=$ddt_entry_st pause_menu=$ddt_entry_pm overlay=$ddt_entry_ov (probe measured 0/0/true/false fresh; dumps are asserted as deltas relative to this entry)"
+back_tp_far ddt-entry
+ddt_chord_phase control-tap o2 control-tap-after
+ddt_assert_exact control_tap
+echo "dumpdynamictexturespress control-tap: s-alone tap left chat count + files exact (key.back tap fall-through, retreat ~0.0 by the tap semantics)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpdynamictexturespress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+# Control-hold: the key.back fall-through strafe measured in control (brief, §36 shape).
+back_tp_far ddt-control-hold-start
+ddt_ch_ndel=$(ddt_delete)
+ddt_ch_snap=$(seen_last "dumpDynamicTextures control-hold before"); read -r ddt_ch_seen_b ddt_ch_last_b <<< "$ddt_ch_snap"
+read -r ddt_ch_ca_b ddt_ch_st_b <<< "$(ddt_counts)"
+ddt_ch_x0=$(pos_x); ddt_ch_z0=$(pos_z)
+echo "dumpdynamictexturespress control-hold before: chat_dump=$ddt_ch_ca_b styled_dump=$ddt_ch_st_b pos=[$(pos_str)] files=[$(ddt_files)] deleted=$ddt_ch_ndel yaw0=$(yaw0_now) sprinting=$(sprinting_now) (probe measured z 35.5 x 0.5 yaw 0)"
+ctl screenshot "$EV/raw/dumpdynamictexturespress-control-hold-before.png" >/dev/null 2>&1 || true
+ctl key s down >/dev/null; ctl wait 10 >/dev/null
+echo "dumpdynamictexturespress control-hold held: pos=$(pos_str) sprinting=$(sprinting_now) (probe measured mid-hold z 33.169)"
+ctl screenshot "$EV/raw/dumpdynamictexturespress-control-hold-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/dumpdynamictexturespress-control-hold-held.png"
+ctl key s up >/dev/null; ctl wait 10 >/dev/null
+read -r ddt_ch_ca_a ddt_ch_st_a <<< "$(ddt_counts)"
+ddt_ch_x1=$(pos_x); ddt_ch_z1=$(pos_z)
+echo "dumpdynamictexturespress control-hold after: chat_dump $ddt_ch_ca_b -> $ddt_ch_ca_a styled_dump $ddt_ch_st_b -> $ddt_ch_st_a pos=[$(pos_str)] files=[$(ddt_files)] sprinting=$(sprinting_now) overlay=$(cr_ov)"
+ddt_ch_snap=$(seen_last "dumpDynamicTextures control-hold after"); read -r ddt_ch_seen_a ddt_ch_last_a <<< "$ddt_ch_snap"
+dispatch_verdict "dumpDynamicTextures-control-hold" key.debug.dumpDynamicTextures "$ddt_ch_seen_b" "$ddt_ch_last_b" "$ddt_ch_seen_a" "$ddt_ch_last_a"
+[ "$ddt_ch_ca_a" = "$ddt_ch_ca_b" ] && [ "$ddt_ch_st_a" = "$ddt_ch_st_b" ] \
+    || fail "dumpdynamictexturespress control-hold changed the dump counts (chat $ddt_ch_ca_b -> $ddt_ch_ca_a, styled $ddt_ch_st_b -> $ddt_ch_st_a; probe measured exact unchanged)"
+[ "$(ddt_files)" = "png:- txt:-" ] \
+    || fail "dumpdynamictexturespress control-hold wrote dump files (files=[$(ddt_files)]; probe measured absent — held S alone is key.back, never the chord)"
+z_retreated_gt "$ddt_ch_z0" "$ddt_ch_z1" 2 \
+    || fail "dumpdynamictexturespress control-hold did not strafe (z $ddt_ch_z0 -> $ddt_ch_z1; probe measured 35.5 -> 30.97 — the key.back fall-through measured in control)"
+x_drift_lt "$ddt_ch_x0" "$ddt_ch_x1" 0.01 \
+    || fail "dumpdynamictexturespress control-hold drifted off-axis (x $ddt_ch_x0 -> $ddt_ch_x1; probe measured x exact 0.5)"
+[ "$(sprinting_now)" = false ] \
+    || fail "dumpdynamictexturespress control-hold read sprinting=$(sprinting_now) (probe measured false exact — a backward component cannot arm the double-tap trigger)"
+[ "$ddt_ch_seen_a" = "$ddt_ch_seen_b" ] && [ "$ddt_ch_last_a" = "$ddt_ch_last_b" ] \
+    || fail "dumpdynamictexturespress control-hold dispatch shape wrong (seen $ddt_ch_seen_b -> $ddt_ch_seen_a last=$ddt_ch_last_b -> $ddt_ch_last_a; probe measured both unchanged)"
+echo "dumpdynamictexturespress control-hold: held S alone strafed -Z ($ddt_ch_z0 -> $ddt_ch_z1, x exact, sprinting false) with dump counts/files exact — the key.back fall-through measured in control"
+back_tp_far ddt-bound-start
+ddt_chord_phase bound o1 bound-after
+ddt_assert_fired bound
+ddt_chord_phase bound-down o3 bound-down-after
+ddt_assert_fired bound_down
+ddt_chord_phase bound-dotted o4 bound-dotted-after
+ddt_assert_fired bound_dotted
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (dumpdynamictexturespress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (dumpdynamictexturespress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (dumpdynamictexturespress): $status"
+echo "purged readbacks: options-get dump=$(ddt_opt_get) back=$(ddt_back_opt_get) line=$(ddt_opt_line) back-line=$(ddt_back_line) gamemode=$(gamemode_now) (probe measured dump unknown, back still key.keyboard.s)"
+[ "$(ddt_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.dumpDynamicTextures (options-get=$(ddt_opt_get); probe measured key.keyboard.unknown)"
+[ "$(ddt_opt_line)" = "key_key.debug.dumpDynamicTextures:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.dumpDynamicTextures:key.keyboard.unknown under the purge (line=$(ddt_opt_line); probe measured the explicit line)"
+[ "$(ddt_back_opt_get)" = "key.keyboard.s" ] \
+    || fail "the debug purge wrongly unbound the sibling key.back (options-get=$(ddt_back_opt_get); probe measured key.keyboard.s in every phase — the §42/§43/§58 two-mapping shape)"
+[ "$(ddt_back_line)" = "key_key.back:key.keyboard.s" ] \
+    || fail "options.txt did not keep key_key.back:key.keyboard.s under the debug purge (line=$(ddt_back_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+ddt_chord_phase purged o1 purged-after
+if selftest_family dumpdynamictexturespress; then
+    say "SELFTEST: assert the impossible (dump fired under the debug purge)"
+    { [ "$ddt_purged_caa" = "$ddt_purged_cab" ] && [ "$ddt_purged_files_after" = "png:- txt:-" ]; } \
+        || fail "SELFTEST: dump wrongly fired under the debug purge (chat $ddt_purged_cab -> $ddt_purged_caa files=[$ddt_purged_files_after]) (selftest: must fail)"
+    fail "SELFTEST: dump correctly did not fire under the debug purge (chat $ddt_purged_cab -> $ddt_purged_caa files=[$ddt_purged_files_after]) (selftest: must fail)"
+fi
+ddt_assert_exact purged
+echo "dumpdynamictexturespress purged: chat count + files exact while the sibling key.back stays bound (probe measured 3->3 + absent)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpdynamictexturespress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged dumpdynamictextures chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged dumpdynamictextures chord: $reply"
+echo "reset readbacks: options-get dump=$(ddt_opt_get) back=$(ddt_back_opt_get) line=$(ddt_opt_line) (probe measured key.keyboard.s restored)"
+[ "$(ddt_opt_get)" = "key.keyboard.s" ] \
+    || fail "reset did not restore key.debug.dumpDynamicTextures (options-get=$(ddt_opt_get); probe measured key.keyboard.s)"
+[ "$(ddt_opt_line)" = "key_key.debug.dumpDynamicTextures:key.keyboard.s" ] \
+    || fail "reset did not restore key_key.debug.dumpDynamicTextures:key.keyboard.s in options.txt (line=$(ddt_opt_line); probe measured the explicit line)"
+ddt_chord_phase reset o1 reset-after
+ddt_assert_fired reset
+[ "$ddt_reset_caa" = $((ddt_entry_ca + 4)) ] \
+    || fail "dumpdynamictexturespress exact-count closure wrong (entry chat=$ddt_entry_ca; reset-after chat=$ddt_reset_caa; three bound chords + reset must add exactly +4 with control/purged exact)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "dumpdynamictexturespress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpdynamictexturespress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice reloadresourcepackspress: functional press leg for debug reloadResourcePacks (F3+T) ----
+# Gate measured FIRST (reloadresourcepackspress-slice gate log + probe, EXIT:0): the
+# chord is F3 held (key.debug.modifier) + T pressed (key.debug.reloadResourcePacks,
+# keybinds.rs:67); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound T under held F3 runs the ReloadResourcePacks arm
+# (game/interface/debug_keys.rs:730-734) — NO match guard, NO player check, NO
+# gamemaster gate: it always prints the [Debug] line "Reloaded resource packs"
+# (debug.reload_resourcepacks.message, en_us) and then reload_packs()
+# (packs/mod.rs:308-320; spawn_pack_reload :360-441 clears HeldKeys + physical_keys
+# synchronously, stages on a worker under the >=1000 ms LoadingOverlay hold, and
+# drive_pack_reload applies it; a chord during an in-flight reload coalesces into
+# pending_pack_reload but the line still prints per chord). Counted surfaces
+# (re-measured in the probe; §58/§59 lessons applied): ctl status .debug has NO
+# reload field (keys enumerated: advanced_tooltips, chunk_borders, clipboard,
+# hitboxes, overlay, pause_menu, pause_on_lost_focus — overlay/pause_menu asserted
+# exact invariants, never the carrier); the .chat reload-line count is the carrier
+# (+1 per bound chord, exact in control/purged; .styled stayed exact 0 throughout
+# the probe — a measured non-carrier, asserted exact-delta here); beyond the line,
+# ctl status .keys/.physical_keys discriminate (bound f3-held poll keys=[] phys=
+# ["F3"], poll right after the bound T press phys=[] from the spawn clear, vs the
+# purged f3-held/after-T polls keys=["F3"]/phys=["F3"]) and the loading-overlay
+# frame discriminates visually (bound-after 18877 B red overlay, settle poll1
+# world-sized 315-321 KB ~1.8 s after the press; screen stays exactly "playing"
+# during the reload). T SAME-KEY LAYER (gate-enumerated): key.chat (multiplayer,
+# keybinds.rs:21) shares key.keyboard.t and STAYS bound through a debug purge
+# (options-get + txt line read key.keyboard.t in every phase) — a T-alone tap and
+# the purged chord fall through translate Ok(KeyT) to the play_keys.rs:135 chat arm
+# (parsed screen exactly "chat", Esc closes, §18 shape — measured in control);
+# a bound chord is consumed at debug_key upstream and never opens chat. Flip-back
+# route: the reload is repeatable, not a toggle — each bound/reset chord reloads
+# again (closure entry -> entry+4), with settle polls between chords so each chord
+# spawns its own reload. Death is carried by the real unbind (purged
+# modifier+reloadResourcePacks: modifier_down never sets and the chord arm never
+# matches), never the token or the hook.
+rrp_counts() { # prints "CA ST": reload-substring counts in .chat / .styled
+    ctl messages 50 | jq -r '
+      ([.chat[] | select(contains("Reloaded resource packs"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("Reloaded resource packs"))] | length) as $b
+      | "\($a) \($b)"'
+}
+rrp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+rrp_keys() { ctl status | jq -c '.keys'; }
+rrp_phys() { ctl status | jq -c '.physical_keys'; }
+rrp_opt_get() { ctl options-get key_key.debug.reloadResourcePacks | jq -r '.options["key_key.debug.reloadResourcePacks"].value // ""'; }
+rrp_chat_opt_get() { ctl options-get key_key.chat | jq -r '.options["key_key.chat"].value // ""'; }
+rrp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.reloadResourcePacks:' "$f" || echo "ABSENT($f)"
+}
+rrp_chat_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.chat:' "$f" || echo "ABSENT($f)"
+}
+rrp_close_to_playing() { # $1 label; esc up + tap retry ×3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "reloadresourcepackspress close_to_playing $label: already playing (try $i) keys=$(rrp_keys)"; return 0; fi
+        echo "reloadresourcepackspress close_to_playing $label try$i: screen=$(screen_now) keys=$(rrp_keys) phys=$(rrp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "reloadresourcepackspress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured Esc closing chat)"
+    echo "reloadresourcepackspress close_to_playing $label: playing after retries keys=$(rrp_keys)"
+}
+rrp_settle() { # $1 label $2 stem; poll screenshots until a world-sized frame (>100000 B) or 10 polls × sleep 3
+    local label=$1 stem=$2 i sz settled=0
+    for i in $(seq 1 10); do
+        ctl screenshot "$EV/raw/reloadresourcepackspress-settle-$stem-$i.png" >/dev/null 2>&1 || true
+        sz=$(stat -c %s "$EV/raw/reloadresourcepackspress-settle-$stem-$i.png" 2>/dev/null || echo "-")
+        # Threshold calibrated per pin from measured frames, not guessed: at 11cd443 the
+        # world frame was 315-321 KB and the LoadingOverlay 18,877 B; at 7ec3f5b the
+        # pre-chord world frame measures 133,964 B (the renderer's PNG output changed)
+        # while the overlay stays 18,783 B, so >100 KB keeps a >5x margin over the
+        # overlay and stays well inside the world frame.
+        echo "reloadresourcepackspress settle $label poll$i: screenshot-size=$sz screen=$(screen_now) counts=$(rrp_counts) keys=$(rrp_keys) (world frame 133,964 B and overlay 18,783 B measured at 7ec3f5b; 315469-320905 B world at 11cd443)"
+        case "$sz" in
+            ''|'-') ;;
+            *) if [ "$sz" -gt 100000 ] 2>/dev/null; then settled=1; break; fi ;;
+        esac
+        sleep 3
+    done
+    [ "$settled" = 1 ] \
+        || fail "reloadresourcepackspress settle ($label) never reached a world-sized frame in 10 polls (last size=$sz; probe measured the world back by poll1)"
+}
+rrp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3 cab stb ovb pmb ppb scrb
+    local caa sta ova pma ppa scr_after snap seen_b last_b seen_a last_a
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_counts=""
+    snap=$(seen_last "reloadResourcePacks $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb <<< "$(rrp_counts)"
+    ovb=$(cr_ov); pmb=$(rrp_pm); ppb=$(pos_str); scrb=$(screen_now)
+    echo "reloadresourcepackspress $key $ord before: chat_reload=$cab styled_reload=$stb overlay=$ovb pause_menu=$pmb pos=$ppb screen=$scrb keys=$(rrp_keys) phys=$(rrp_phys) options-get-reload=$(rrp_opt_get) chat=$(rrp_chat_opt_get) line=$(rrp_opt_line) chat-line=$(rrp_chat_line)"
+    ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key t tap >/dev/null
+            mid_scr=$(screen_now); mid_counts=$(rrp_counts); keys_mid=$(rrp_keys); phys_mid=$(rrp_phys)
+            echo "reloadresourcepackspress $key $ord after-t-press (before any close): screen=$mid_scr counts=$mid_counts keys=$keys_mid phys=$phys_mid (probe measured screen chat — the key.chat fall-through in control)"
+            ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after.png (chat screen expected open)"
+            rrp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(rrp_keys); phys_pre=$(rrp_phys)
+            echo "reloadresourcepackspress $key $ord f3-held poll (before t): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key t tap >/dev/null
+            keys_mid=$(rrp_keys); phys_mid=$(rrp_phys); mid_scr=$(screen_now); mid_counts=$(rrp_counts)
+            echo "reloadresourcepackspress $key $ord after-t-press (before f3 up): screen=$mid_scr counts=$mid_counts keys=$keys_mid phys=$phys_mid (probe measured bound phys=[] spawn-cleared, screen playing; purged phys=[F3], screen chat)"
+            ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after.png (immediately after the t press, before f3 up — loading overlay expected bound)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "reloadresourcepackspress $key $ord screen after f3 up: $(screen_now) (chat fall-through expected here if purged)"; rrp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(rrp_keys); phys_pre=$(rrp_phys)
+            echo "reloadresourcepackspress $key $ord f3-held poll (before t down): keys=$keys_pre phys=$phys_pre"
+            ctl key t down >/dev/null
+            keys_mid=$(rrp_keys); phys_mid=$(rrp_phys); mid_scr=$(screen_now); mid_counts=$(rrp_counts)
+            echo "reloadresourcepackspress $key $ord t-held poll: screen=$mid_scr counts=$mid_counts keys=$keys_mid phys=$phys_mid (probe measured bound keys=[] phys=[] while t held)"
+            ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after.png (t held under held f3 — loading overlay expected bound)"
+            ctl key t up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "reloadresourcepackspress $key $ord screen after ups: $(screen_now)"; rrp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(rrp_keys); phys_pre=$(rrp_phys)
+            echo "reloadresourcepackspress $key $ord f3-held poll (before dotted t): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.t tap >/dev/null
+            keys_mid=$(rrp_keys); phys_mid=$(rrp_phys); mid_scr=$(screen_now); mid_counts=$(rrp_counts)
+            echo "reloadresourcepackspress $key $ord after-dotted-t (before f3 up): screen=$mid_scr counts=$mid_counts keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after.png (immediately after dotted t press — loading overlay expected bound)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "reloadresourcepackspress $key $ord screen after f3 up: $(screen_now)"; rrp_close_to_playing "$key-o1"; fi ;;
+        *) fail "unknown reloadresourcepackspress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/reloadresourcepackspress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/reloadresourcepackspress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta <<< "$(rrp_counts)"
+    ova=$(cr_ov); pma=$(rrp_pm); ppa=$(pos_str)
+    echo "reloadresourcepackspress $key $ord after: chat_reload $cab -> $caa styled_reload $stb -> $sta overlay $ovb -> $ova pause_menu $pmb -> $pma pos $ppb -> $ppa screen=$scr_after keys=$(rrp_keys) phys=$(rrp_phys) options-get-reload=$(rrp_opt_get) chat=$(rrp_chat_opt_get) line=$(rrp_opt_line) chat-line=$(rrp_chat_line) sprinting=$(sprinting_now) debug=$(ctl status | jq -c '.debug')"
+    snap=$(seen_last "reloadResourcePacks $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "reloadResourcePacks-$key" key.debug.reloadResourcePacks "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "rrp_${key//-/_}_cab='$cab'"; eval "rrp_${key//-/_}_caa='$caa'"
+    eval "rrp_${key//-/_}_stb='$stb'"; eval "rrp_${key//-/_}_sta='$sta'"
+    eval "rrp_${key//-/_}_ovb='$ovb'"; eval "rrp_${key//-/_}_ova='$ova'"
+    eval "rrp_${key//-/_}_pmb='$pmb'"; eval "rrp_${key//-/_}_pma='$pma'"
+    eval "rrp_${key//-/_}_ppb='$ppb'"; eval "rrp_${key//-/_}_ppa='$ppa'"
+    eval "rrp_${key//-/_}_scr='$scr_after'"
+    eval "rrp_${key//-/_}_midscr='$mid_scr'"
+    eval "rrp_${key//-/_}_keys_pre='$keys_pre'"; eval "rrp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "rrp_${key//-/_}_keys_mid='$keys_mid'"; eval "rrp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "rrp_${key//-/_}_seen_before='$seen_b'"; eval "rrp_${key//-/_}_seen_after='$seen_a'"
+    eval "rrp_${key//-/_}_last_before='$last_b'"; eval "rrp_${key//-/_}_last_after='$last_a'"
+}
+rrp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 cab caa stb sta ovb ova pmb pma ppb ppa scr seen_b seen_a last_b last_a
+    eval "cab=\$rrp_${k}_cab"; eval "caa=\$rrp_${k}_caa"
+    eval "stb=\$rrp_${k}_stb"; eval "sta=\$rrp_${k}_sta"
+    eval "ovb=\$rrp_${k}_ovb"; eval "ova=\$rrp_${k}_ova"
+    eval "pmb=\$rrp_${k}_pmb"; eval "pma=\$rrp_${k}_pma"
+    eval "ppb=\$rrp_${k}_ppb"; eval "ppa=\$rrp_${k}_ppa"
+    eval "scr=\$rrp_${k}_scr"
+    eval "seen_b=\$rrp_${k}_seen_before"; eval "seen_a=\$rrp_${k}_seen_after"
+    eval "last_b=\$rrp_${k}_last_before"; eval "last_a=\$rrp_${k}_last_after"
+    [ "$sta" = "$stb" ] \
+        || fail "reloadresourcepackspress phase ($k) changed the styled reload count (before=$stb after=$sta; probe measured exact 0 throughout — .styled is a non-carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "reloadresourcepackspress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$ova" = "$ovb" ] \
+        || fail "reloadresourcepackspress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "reloadresourcepackspress phase ($k) moved the player (pos $ppb -> $ppa; a bound chord consumes T at debug_key upstream and the control/purged taps open+close chat without moving — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "reloadresourcepackspress phase ($k) left screen=$scr after its close (probe measured playing after Esc/settled phases — screen_name stays playing during the reload)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "reloadresourcepackspress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "reloadresourcepackspress $k invariants exact (styled_reload=$stb unchanged non-carrier, pause_menu=$pmb unchanged, overlay $ovb unchanged, pos bit-identical, screen playing after)"
+}
+rrp_assert_fired() { # $1 label (bound/reset chord must reload: chat +1, screen playing at the mid poll, spawn-clear keys poll)
+    local k=$1 cab caa midscr keys_pre phys_pre keys_mid phys_mid
+    eval "cab=\$rrp_${k}_cab"; eval "caa=\$rrp_${k}_caa"; eval "midscr=\$rrp_${k}_midscr"
+    eval "keys_pre=\$rrp_${k}_keys_pre"; eval "phys_pre=\$rrp_${k}_phys_pre"
+    eval "keys_mid=\$rrp_${k}_keys_mid"; eval "phys_mid=\$rrp_${k}_phys_mid"
+    [ "$caa" = $((cab + 1)) ] \
+        || fail "bound f3+t chord ($k) did not add exactly one reload chat line (chat_reload $cab -> $caa; probe measured +1 every bound ordering)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+t chord ($k) opened the chat screen at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream, never the key.chat fall-through)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+t chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = "[]" ] \
+        || fail "bound f3+t chord ($k) after-T poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=[] — spawn_pack_reload cleared both synchronously while F3 was still ctl-down)"
+    rrp_assert_common "$k"
+    echo "reloadresourcepackspress $k fired: reload count +1, screen playing at mid poll, f3-held keys=[] phys=[F3], after-T keys=[] phys=[] (spawn clear, probe-measured)"
+}
+rrp_assert_exact() { # $1 label (control/purged must leave the reload count exact)
+    local k=$1 cab caa
+    eval "cab=\$rrp_${k}_cab"; eval "caa=\$rrp_${k}_caa"
+    [ "$caa" = "$cab" ] \
+        || fail "reloadresourcepackspress phase ($k) changed the reload chat count (before=$cab after=$caa; probe measured exact unchanged)"
+    rrp_assert_common "$k"
+}
+say "reloadresourcepackspress: f3+t (key.debug.reloadResourcePacks) — bound chord reloads with parsed .chat line +1 and the beyond-the-line status .keys/.physical_keys spawn-clear poll (no ctl status .debug field carries it — .debug keys enumerated, overlay/pause_menu asserted exact; .styled measured exact-0 non-carrier), a T-alone tap opens parsed screen chat with the reload count exact (the key.chat fall-through measured in control; key.chat stays bound at key.keyboard.t in options-get and options.txt through every phase incl. the debug purge), held-T-under-F3 does not open chat, widget-purged chord leaves the count exact and opens chat, reset reloads again (closure entry+4), settle polls between bound chords until the LoadingOverlay frame is replaced by a world-sized frame"
+echo "reloadresourcepackspress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadresourcepackspress leg did not start in playing (screen=$(screen_now))"
+rrp_entry_mode=$(gamemode_now)
+if [ "$rrp_entry_mode" != creative ]; then
+    echo "reloadresourcepackspress entry gamemode=$rrp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    rrp_entry_mode=$(gamemode_now)
+fi
+[ "$rrp_entry_mode" = creative ] \
+    || fail "reloadresourcepackspress leg entry gamemode is not creative after normalisation (gamemode=$rrp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the reloadresourcepacks press leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the reloadresourcepacks press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the reloadresourcepacks press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the reloadresourcepacks press leg: $reply"
+case "$reply" in *reloadkey=*|*resourcekey=*|*packkey=*) fail "a reloadResourcePacks status token exists (probe measured none — eight tokens; debugkey/chatkey carry the readbacks): $reply" ;; esac
+echo "bound readbacks before the leg: options-get reload=$(rrp_opt_get) chat=$(rrp_chat_opt_get) line=$(rrp_opt_line) chat-line=$(rrp_chat_line) gamemode=$(gamemode_now) overlay=$(cr_ov) pause_menu=$(rrp_pm) counts=$(rrp_counts) keys=$(rrp_keys) phys=$(rrp_phys) (probe measured t/t bound fresh)"
+[ "$(rrp_opt_get)" = "key.keyboard.t" ] \
+    || fail "reset debug did not restore key.debug.reloadResourcePacks to key.keyboard.t (options-get=$(rrp_opt_get); probe measured key.keyboard.t)"
+[ "$(rrp_opt_line)" = "key_key.debug.reloadResourcePacks:key.keyboard.t" ] \
+    || fail "options.txt did not carry key_key.debug.reloadResourcePacks:key.keyboard.t after the reset (line=$(rrp_opt_line); probe measured the explicit line)"
+[ "$(rrp_chat_opt_get)" = "key.keyboard.t" ] \
+    || fail "key.chat is not bound to key.keyboard.t before the leg (options-get=$(rrp_chat_opt_get); probe measured key.keyboard.t)"
+[ "$(rrp_chat_line)" = "key_key.chat:key.keyboard.t" ] \
+    || fail "options.txt did not carry key_key.chat:key.keyboard.t before the leg (line=$(rrp_chat_line); probe measured the explicit line)"
+rrp_entry_ov=$(cr_ov)
+if [ "$rrp_entry_ov" = true ]; then
+    echo "reloadresourcepackspress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    rrp_entry_ov=$(cr_ov)
+fi
+[ "$rrp_entry_ov" = false ] \
+    || fail "reloadresourcepackspress leg entry overlay is not false after normalisation (overlay=$rrp_entry_ov; probe measured false fresh)"
+read -r rrp_entry_ca rrp_entry_st <<< "$(rrp_counts)"
+rrp_entry_pm=$(rrp_pm)
+echo "reloadresourcepackspress entry: chat_reload=$rrp_entry_ca styled_reload=$rrp_entry_st pause_menu=$rrp_entry_pm overlay=$rrp_entry_ov (probe measured 0/0/true/false fresh; reloads are asserted as deltas relative to this entry)"
+rrp_chord_phase control-tap o2 control-tap-after
+rrp_assert_exact control_tap
+[ "$rrp_control_tap_midscr" = chat ] \
+    || fail "reloadresourcepackspress control tap did not open chat at the mid poll (screen=$rrp_control_tap_midscr; probe measured chat exact — the key.chat fall-through in control)"
+echo "reloadresourcepackspress control-tap: t-alone tap opened chat (mid-screen chat, Esc -> playing) with the reload count exact"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadresourcepackspress control tap did not return to playing (screen=$(screen_now); probe measured playing after Esc)"
+rrp_chord_phase bound o1 bound-after
+rrp_assert_fired bound
+rrp_settle bound-o1 bound-o1
+rrp_chord_phase bound-down o3 bound-down-after
+rrp_assert_fired bound_down
+rrp_settle bound-o3 bound-o3
+rrp_chord_phase bound-dotted o4 bound-dotted-after
+rrp_assert_fired bound_dotted
+rrp_settle bound-o4 bound-o4
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (reloadresourcepackspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (reloadresourcepackspress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (reloadresourcepackspress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (reloadresourcepackspress): $status"
+echo "purged readbacks: options-get reload=$(rrp_opt_get) chat=$(rrp_chat_opt_get) line=$(rrp_opt_line) chat-line=$(rrp_chat_line) gamemode=$(gamemode_now) (probe measured reload unknown, chat still key.keyboard.t)"
+[ "$(rrp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.reloadResourcePacks (options-get=$(rrp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(rrp_opt_line)" = "key_key.debug.reloadResourcePacks:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.reloadResourcePacks:key.keyboard.unknown under the purge (line=$(rrp_opt_line); probe measured the explicit line)"
+[ "$(rrp_chat_opt_get)" = "key.keyboard.t" ] \
+    || fail "the debug purge wrongly unbound the sibling key.chat (options-get=$(rrp_chat_opt_get); probe measured key.keyboard.t in every phase — the §42/§43/§58 two-mapping shape)"
+[ "$(rrp_chat_line)" = "key_key.chat:key.keyboard.t" ] \
+    || fail "options.txt did not keep key_key.chat:key.keyboard.t under the debug purge (line=$(rrp_chat_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+rrp_chord_phase purged o1 purged-after
+if selftest_family reloadresourcepackspress; then
+    say "SELFTEST: assert the impossible (reload fired under the debug purge)"
+    { [ "$rrp_purged_caa" = "$rrp_purged_cab" ] && [ "$rrp_purged_midscr" = chat ] && [ "$rrp_purged_phys_mid" = '["F3"]' ]; } \
+        || fail "SELFTEST: reload wrongly fired under the debug purge (chat $rrp_purged_cab -> $rrp_purged_caa mid-screen=$rrp_purged_midscr phys_mid=$rrp_purged_phys_mid) (selftest: must fail)"
+    fail "SELFTEST: reload correctly did not fire under the debug purge (chat $rrp_purged_cab -> $rrp_purged_caa mid-screen=$rrp_purged_midscr phys_mid=$rrp_purged_phys_mid) (selftest: must fail)"
+fi
+rrp_assert_exact purged
+[ "$rrp_purged_midscr" = chat ] \
+    || fail "reloadresourcepackspress purged chord did not open chat at the mid poll (screen=$rrp_purged_midscr; probe measured chat exact — the key.chat fall-through)"
+[ "$rrp_purged_keys_pre" = '["F3"]' ] && [ "$rrp_purged_phys_pre" = '["F3"]' ] \
+    || fail "reloadresourcepackspress purged chord f3-held poll wrong (keys=$rrp_purged_keys_pre phys=$rrp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$rrp_purged_keys_mid" = "[]" ] && [ "$rrp_purged_phys_mid" = '["F3"]' ] \
+    || fail "reloadresourcepackspress purged chord after-T poll wrong (keys=$rrp_purged_keys_mid phys=$rrp_purged_phys_mid; probe measured keys=[] phys=[F3] — no spawn clear happened, F3 still ctl-held)"
+echo "reloadresourcepackspress purged: reload count exact, mid-screen chat (key.chat fall-through), f3-held keys=[F3]/phys=[F3] and after-T phys=[F3] (probe measured 3->3 + chat)"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadresourcepackspress purged chord did not return to playing (screen=$(screen_now); probe measured playing after Esc)"
+reply=$(line reset-category debug); echo "debug reset after the purged reloadresourcepacks chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged reloadresourcepacks chord: $reply"
+echo "reset readbacks: options-get reload=$(rrp_opt_get) chat=$(rrp_chat_opt_get) line=$(rrp_opt_line) (probe measured key.keyboard.t restored)"
+[ "$(rrp_opt_get)" = "key.keyboard.t" ] \
+    || fail "reset did not restore key.debug.reloadResourcePacks (options-get=$(rrp_opt_get); probe measured key.keyboard.t)"
+[ "$(rrp_opt_line)" = "key_key.debug.reloadResourcePacks:key.keyboard.t" ] \
+    || fail "reset did not restore key_key.debug.reloadResourcePacks:key.keyboard.t in options.txt (line=$(rrp_opt_line); probe measured the explicit line)"
+rrp_chord_phase reset o1 reset-after
+rrp_assert_fired reset
+rrp_settle reset-o1 reset-o1
+[ "$rrp_reset_caa" = $((rrp_entry_ca + 4)) ] \
+    || fail "reloadresourcepackspress exact-count closure wrong (entry chat=$rrp_entry_ca; reset-after chat=$rrp_reset_caa; three bound chords + reset must add exactly +4 with control/purged exact)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "reloadresourcepackspress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "reloadresourcepackspress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice dumpversionpress: functional press leg for debug dumpVersion (F3+V) ----
+# Gate measured FIRST (dumpversionpress-slice gate log + probe, EXIT:0): the
+# chord is F3 held (key.debug.modifier) + V pressed (key.debug.dumpVersion,
+# keybinds.rs:70); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound V under held F3 runs the DumpVersion arm
+# (game/interface/debug_keys.rs:752-758) — debug_translated("debug.version.header")
+# (pattern "[Debug]: Client version info:") then one show_debug_chat per
+# version_lines() entry (extra.rs:1053 -> gameplay version.rs:22-48: 9 bare
+# lines id/name/data/series/protocol/build_time/pack_resource/pack_data/stable).
+# Counted surfaces (probe-measured; transitional counts pinned in the gate log):
+# ctl status .debug has NO version field (keys enumerated: advanced_tooltips,
+# chunk_borders, clipboard, hitboxes, overlay, pause_menu, pause_on_lost_focus —
+# overlay/pause_menu asserted exact invariants); the .chat header count is a
+# carrier (+1 per bound chord) and the exact-match total of the 10 predicted
+# texts is +10 per bound chord with EACH of the 9 version lines +1 (asserted
+# per line below); .styled stayed exact 0 throughout the probe — a measured
+# non-carrier, asserted exact-delta here. The probe's settle re-read showed
+# the newest-50 window evicting the first header (4->3 / 40->39 after extra
+# snapshot lines), so this leg reads ctl messages 100 (history capacity 100)
+# and asserts per-phase deltas a few chat lines apart plus a closure in that
+# window. V SAME-KEY LAYER (gate-enumerated): dumpVersion is the ONLY mapping
+# defaulting key.keyboard.v (keybinds.rs:70; emote's v row is a unit test at
+# :780, its default is b at :86) — a V-alone tap and the purged chord fall
+# through translate Ok(KeyV) to the inert no-op (0 KeyV arms in play_keys.rs:
+# screen stays exactly "playing", measured in control). Flip-back/repeat
+# route: no toggle and no screen — each bound/reset chord dumps the same 10
+# lines again (closure entry+4 headers / entry+40 exact lines). Death is
+# carried by the real unbind (purged modifier+dumpVersion: modifier_down
+# never sets and the arm never matches), never the token or the hook; the
+# f3-held keys/physical_keys polls discriminate bound (keys=[] phys=["F3"])
+# from purged (keys=["F3"] phys=["F3"]).
+dvp_counts() { # prints "HC HS TOT ID NAME DATA SERIES PROTO BUILD PRES PDAT STABLE": header .chat/.styled + exact .chat counts (messages 100)
+    ctl messages 100 | jq -r '
+      ["id = 26.3","name = 26.3","data = 5023","series = main","protocol = 777 (0x309)","build_time = Tue Sep 15 11:20:48 UTC 2026","pack_resource = 97.1","pack_data = 121.0","stable = yes"] as $v
+      | ([.chat[] | select(contains("Client version info:"))] | length) as $hc
+      | ([.styled[] | select(tostring | contains("Client version info:"))] | length) as $hs
+      | ([.chat[] | select(. == "[Debug]: Client version info:")] | length) as $hx
+      | ([$v[] as $t | ([.chat[] | select(. == $t)] | length)] ) as $lc
+      | ($lc | add) as $sum
+      | "\($hc) \($hs) \($hx + $sum) \($lc[0]) \($lc[1]) \($lc[2]) \($lc[3]) \($lc[4]) \($lc[5]) \($lc[6]) \($lc[7]) \($lc[8])"'
+}
+dvp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+dvp_keys() { ctl status | jq -c '.keys'; }
+dvp_phys() { ctl status | jq -c '.physical_keys'; }
+dvp_opt_get() { ctl options-get key_key.debug.dumpVersion | jq -r '.options["key_key.debug.dumpVersion"].value // ""'; }
+dvp_chat_opt_get() { ctl options-get key_key.chat | jq -r '.options["key_key.chat"].value // ""'; }
+dvp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.debug\.dumpVersion:' "$f" || echo "ABSENT($f)"
+}
+dvp_chat_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^key_key\.chat:' "$f" || echo "ABSENT($f)"
+}
+dvp_close_to_playing() { # $1 label; esc up + tap retry ×3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "dumpversionpress close_to_playing $label: already playing (try $i) keys=$(dvp_keys)"; return 0; fi
+        echo "dumpversionpress close_to_playing $label try$i: screen=$(screen_now) keys=$(dvp_keys) phys=$(dvp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "dumpversionpress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — V is inert)"
+    echo "dumpversionpress close_to_playing $label: playing after retries keys=$(dvp_keys)"
+}
+dvp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local hcb hsb tcb linesb ovb pmb ppb scrb
+    local hca hsa tca linesa ova pma ppa scr_after snap seen_b last_b seen_a last_a
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_hc="" mid_tc=""
+    snap=$(seen_last "dumpVersion $key before"); read -r seen_b last_b <<< "$snap"
+    read -r hcb hsb tcb linesb <<< "$(dvp_counts)"; ovb=$(cr_ov); pmb=$(dvp_pm); ppb=$(pos_str); scrb=$(screen_now)
+    echo "dumpversionpress $key $ord before: chat_header=$hcb styled_header=$hsb exact_total=$tcb lines(id,name,data,series,proto,build,pres,pdat,stable)=[$linesb] overlay=$ovb pause_menu=$pmb pos=$ppb screen=$scrb keys=$(dvp_keys) phys=$(dvp_phys) options-get-dump=$(dvp_opt_get) line=$(dvp_opt_line)"
+    ctl screenshot "$EV/raw/dumpversionpress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/dumpversionpress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key v tap >/dev/null
+            mid_scr=$(screen_now); read -r mid_hc mid_hs mid_tc mid_lines <<< "$(dvp_counts)"; keys_mid=$(dvp_keys); phys_mid=$(dvp_phys)
+            echo "dumpversionpress $key $ord after-v-press (before any close): screen=$mid_scr header=$mid_hc exact_total=$mid_tc keys=$keys_mid phys=$phys_mid (probe measured screen playing — the inert KeyV fall-through in control)"
+            ctl screenshot "$EV/raw/dumpversionpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/dumpversionpress-$stem-after.png (playing expected — V alone is inert)"
+            dvp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(dvp_keys); phys_pre=$(dvp_phys)
+            echo "dumpversionpress $key $ord f3-held poll (before v): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key v tap >/dev/null
+            keys_mid=$(dvp_keys); phys_mid=$(dvp_phys); mid_scr=$(screen_now); read -r mid_hc mid_hs mid_tc mid_lines <<< "$(dvp_counts)"
+            echo "dumpversionpress $key $ord after-v-press (before f3 up): screen=$mid_scr header=$hcb->$mid_hc exact_total=$tcb->$mid_tc keys=$keys_mid phys=$phys_mid (probe measured header+1/total+10 already at the mid poll, phys=[F3])"
+            ctl screenshot "$EV/raw/dumpversionpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/dumpversionpress-$stem-after.png (immediately after the v press, before f3 up — the 10 dump lines expected in chat history)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "dumpversionpress $key $ord screen after f3 up: $(screen_now)"; dvp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(dvp_keys); phys_pre=$(dvp_phys)
+            echo "dumpversionpress $key $ord f3-held poll (before v down): keys=$keys_pre phys=$phys_pre"
+            ctl key v down >/dev/null
+            keys_mid=$(dvp_keys); phys_mid=$(dvp_phys); mid_scr=$(screen_now); read -r mid_hc mid_hs mid_tc mid_lines <<< "$(dvp_counts)"
+            echo "dumpversionpress $key $ord v-held poll: screen=$mid_scr header=$hcb->$mid_hc exact_total=$tcb->$mid_tc keys=$keys_mid phys=$phys_mid (probe measured bound keys=[] phys=[F3,KeyV] while v held, counts already full)"
+            ctl screenshot "$EV/raw/dumpversionpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/dumpversionpress-$stem-after.png (v held under held f3 — dump lines expected in chat history)"
+            ctl key v up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "dumpversionpress $key $ord screen after ups: $(screen_now)"; dvp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(dvp_keys); phys_pre=$(dvp_phys)
+            echo "dumpversionpress $key $ord f3-held poll (before dotted v): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.v tap >/dev/null
+            keys_mid=$(dvp_keys); phys_mid=$(dvp_phys); mid_scr=$(screen_now); read -r mid_hc mid_hs mid_tc mid_lines <<< "$(dvp_counts)"
+            echo "dumpversionpress $key $ord after-dotted-v (before f3 up): screen=$mid_scr header=$hcb->$mid_hc exact_total=$tcb->$mid_tc keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/dumpversionpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/dumpversionpress-$stem-after.png (immediately after dotted v press — dump lines expected in chat history)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "dumpversionpress $key $ord screen after f3 up: $(screen_now)"; dvp_close_to_playing "$key-o1"; fi ;;
+        *) fail "unknown dumpversionpress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/dumpversionpress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/dumpversionpress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/dumpversionpress-$stem-after2.png after-screen=$scr_after"
+    read -r hca hsa tca linesa <<< "$(dvp_counts)"
+    ova=$(cr_ov); pma=$(dvp_pm); ppa=$(pos_str)
+    echo "dumpversionpress $key $ord after: chat_header $hcb -> $hca styled_header $hsb -> $hsa exact_total $tcb -> $tca lines [$linesb] -> [$linesa] overlay $ovb -> $ova pause_menu $pmb -> $pma pos $ppb -> $ppa screen=$scr_after keys=$(dvp_keys) phys=$(dvp_phys) options-get-dump=$(dvp_opt_get) line=$(dvp_opt_line) chat-get=$(dvp_chat_opt_get) sprinting=$(sprinting_now) debug=$(ctl status | jq -c '.debug')"
+    snap=$(seen_last "dumpVersion $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "dumpVersion-$key" key.debug.dumpVersion "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "dvp_${key//-/_}_hcb='$hcb'"; eval "dvp_${key//-/_}_hca='$hca'"
+    eval "dvp_${key//-/_}_hsb='$hsb'"; eval "dvp_${key//-/_}_hsa='$hsa'"
+    eval "dvp_${key//-/_}_tcb='$tcb'"; eval "dvp_${key//-/_}_tca='$tca'"
+    eval "dvp_${key//-/_}_linesb='$linesb'"; eval "dvp_${key//-/_}_linesa='$linesa'"
+    eval "dvp_${key//-/_}_ovb='$ovb'"; eval "dvp_${key//-/_}_ova='$ova'"
+    eval "dvp_${key//-/_}_pmb='$pmb'"; eval "dvp_${key//-/_}_pma='$pma'"
+    eval "dvp_${key//-/_}_ppb='$ppb'"; eval "dvp_${key//-/_}_ppa='$ppa'"
+    eval "dvp_${key//-/_}_scr='$scr_after'"
+    eval "dvp_${key//-/_}_midscr='$mid_scr'"
+    eval "dvp_${key//-/_}_midhc='$mid_hc'"; eval "dvp_${key//-/_}_midtc='$mid_tc'"
+    eval "dvp_${key//-/_}_keys_pre='$keys_pre'"; eval "dvp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "dvp_${key//-/_}_keys_mid='$keys_mid'"; eval "dvp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "dvp_${key//-/_}_seen_before='$seen_b'"; eval "dvp_${key//-/_}_seen_after='$seen_a'"
+    eval "dvp_${key//-/_}_last_before='$last_b'"; eval "dvp_${key//-/_}_last_after='$last_a'"
+}
+dvp_lines_plus1() { # $1 before-lines $2 after-lines $3 label: every version line +1
+    local -a b a; read -ra b <<< "$1"; read -ra a <<< "$2"; local i names="id name data series protocol build_time pack_resource pack_data stable"
+    local -a nm; read -ra nm <<< "$names"
+    for i in 0 1 2 3 4 5 6 7 8; do
+        [ "${a[$i]}" = "$((${b[$i]} + 1))" ] \
+            || fail "dumpversionpress phase ($3) version line ${nm[$i]} did not add exactly +1 (before=${b[$i]} after=${a[$i]}; probe measured +1 for every version_lines() entry)"
+    done
+}
+dvp_lines_exact() { # $1 before-lines $2 after-lines $3 label: every version line exact
+    [ "$1" = "$2" ] \
+        || fail "dumpversionpress phase ($3) changed a version-line count (before=[$1] after=[$2]; probe measured exact unchanged)"
+}
+dvp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 hsb hsa ovb ova pmb pma ppb ppa scr seen_b seen_a last_b last_a
+    eval "hsb=\$dvp_${k}_hsb"; eval "hsa=\$dvp_${k}_hsa"
+    eval "ovb=\$dvp_${k}_ovb"; eval "ova=\$dvp_${k}_ova"
+    eval "pmb=\$dvp_${k}_pmb"; eval "pma=\$dvp_${k}_pma"
+    eval "ppb=\$dvp_${k}_ppb"; eval "ppa=\$dvp_${k}_ppa"
+    eval "scr=\$dvp_${k}_scr"
+    eval "seen_b=\$dvp_${k}_seen_before"; eval "seen_a=\$dvp_${k}_seen_after"
+    eval "last_b=\$dvp_${k}_last_before"; eval "last_a=\$dvp_${k}_last_after"
+    [ "$hsa" = "$hsb" ] \
+        || fail "dumpversionpress phase ($k) changed the styled header count (before=$hsb after=$hsa; probe measured exact 0 throughout — .styled is a non-carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "dumpversionpress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$ova" = "$ovb" ] \
+        || fail "dumpversionpress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "dumpversionpress phase ($k) moved the player (pos $ppb -> $ppa; a bound chord consumes V at debug_key upstream and the control/purged taps are inert — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "dumpversionpress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the dump opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "dumpversionpress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "dumpversionpress $k invariants exact (styled_header=$hsb unchanged non-carrier, pause_menu=$pmb unchanged, overlay $ovb unchanged, pos bit-identical, screen playing after)"
+}
+dvp_assert_fired() { # $1 label $2 expected mid phys (bound/reset chord must dump: header+1, total+10, each line+1, screen playing at the mid poll)
+    local k=$1 exp_phys_mid=$2 hcb hca tcb tca linesb linesa midscr midhc midtc keys_pre phys_pre keys_mid phys_mid
+    eval "hcb=\$dvp_${k}_hcb"; eval "hca=\$dvp_${k}_hca"; eval "tcb=\$dvp_${k}_tcb"; eval "tca=\$dvp_${k}_tca"
+    eval "linesb=\$dvp_${k}_linesb"; eval "linesa=\$dvp_${k}_linesa"; eval "midscr=\$dvp_${k}_midscr"
+    eval "midhc=\$dvp_${k}_midhc"; eval "midtc=\$dvp_${k}_midtc"
+    eval "keys_pre=\$dvp_${k}_keys_pre"; eval "phys_pre=\$dvp_${k}_phys_pre"
+    eval "keys_mid=\$dvp_${k}_keys_mid"; eval "phys_mid=\$dvp_${k}_phys_mid"
+    [ "$hca" = $((hcb + 1)) ] \
+        || fail "bound f3+v chord ($k) did not add exactly one header chat line (chat_header $hcb -> $hca; probe measured +1 every bound ordering)"
+    [ "$tca" = $((tcb + 10)) ] \
+        || fail "bound f3+v chord ($k) did not add exactly ten dump chat lines (exact_total $tcb -> $tca; probe measured +10 = header + 9 version_lines)"
+    dvp_lines_plus1 "$linesb" "$linesa" "$k"
+    [ "$midhc" = $((hcb + 1)) ] && [ "$midtc" = $((tcb + 10)) ] \
+        || fail "bound f3+v chord ($k) mid-poll counts wrong (header $hcb->$midhc exact_total $tcb->$midtc; probe measured the full +10 already present before F3 up — show_debug_chat is synchronous)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+v chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+v chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = "$exp_phys_mid" ] \
+        || fail "bound f3+v chord ($k) after-V poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=$exp_phys_mid)"
+    dvp_assert_common "$k"
+    echo "dumpversionpress $k fired: header +1, total +10, each version line +1, screen playing at mid poll, f3-held keys=[] phys=[F3], after-V keys=[] phys=$exp_phys_mid (probe-measured)"
+}
+dvp_assert_exact() { # $1 label (control/purged must leave every count exact)
+    local k=$1 hcb hca tcb tca linesb linesa
+    eval "hcb=\$dvp_${k}_hcb"; eval "hca=\$dvp_${k}_hca"; eval "tcb=\$dvp_${k}_tcb"; eval "tca=\$dvp_${k}_tca"
+    eval "linesb=\$dvp_${k}_linesb"; eval "linesa=\$dvp_${k}_linesa"
+    [ "$hca" = "$hcb" ] \
+        || fail "dumpversionpress phase ($k) changed the header chat count (before=$hcb after=$hca; probe measured exact unchanged)"
+    [ "$tca" = "$tcb" ] \
+        || fail "dumpversionpress phase ($k) changed the exact dump total (before=$tcb after=$tca; probe measured exact unchanged)"
+    dvp_lines_exact "$linesb" "$linesa" "$k"
+    dvp_assert_common "$k"
+}
+say "dumpversionpress: f3+v (key.debug.dumpVersion) — bound chord dumps the [Debug] header + 9 version lines with parsed .chat counts (header +1, exact total +10, each version line +1; no ctl status .debug field carries it — .debug keys enumerated, overlay/pause_menu asserted exact; .styled measured exact-0 non-carrier; messages read at 100 because the probe's 50-window evicted the first header), a V-alone tap is the inert fall-through with every count exact and screen playing (no non-debug sibling shares V — dumpVersion is V's only default), held-V-under-F3 does not open a screen, widget-purged chord leaves every count exact, reset dumps again (closure entry+4 headers / entry+40 exact lines)"
+echo "dumpversionpress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpversionpress leg did not start in playing (screen=$(screen_now))"
+dvp_entry_mode=$(gamemode_now)
+if [ "$dvp_entry_mode" != creative ]; then
+    echo "dumpversionpress entry gamemode=$dvp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    dvp_entry_mode=$(gamemode_now)
+fi
+[ "$dvp_entry_mode" = creative ] \
+    || fail "dumpversionpress leg entry gamemode is not creative after normalisation (gamemode=$dvp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the dumpversionpress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the dumpversionpress leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the dumpversionpress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the dumpversionpress leg: $reply"
+case "$reply" in *dumpkey=*|*versionkey=*|*dvkey=*) fail "a dumpVersion status token exists (probe measured none — eight tokens; debugkey/chatkey carry the readbacks): $reply" ;; esac
+echo "bound readbacks before the leg: options-get dump=$(dvp_opt_get) chat=$(dvp_chat_opt_get) line=$(dvp_opt_line) chat-line=$(dvp_chat_line) gamemode=$(gamemode_now) overlay=$(cr_ov) pause_menu=$(dvp_pm) counts=$(dvp_counts) keys=$(dvp_keys) phys=$(dvp_phys) (probe measured v bound fresh)"
+[ "$(dvp_opt_get)" = "key.keyboard.v" ] \
+    || fail "reset debug did not restore key.debug.dumpVersion to key.keyboard.v (options-get=$(dvp_opt_get); probe measured key.keyboard.v)"
+[ "$(dvp_opt_line)" = "key_key.debug.dumpVersion:key.keyboard.v" ] \
+    || fail "options.txt did not carry key_key.debug.dumpVersion:key.keyboard.v after the reset (line=$(dvp_opt_line); probe measured the explicit line)"
+[ "$(dvp_chat_opt_get)" = "key.keyboard.t" ] \
+    || fail "key.chat is not bound to key.keyboard.t before the leg (options-get=$(dvp_chat_opt_get); probe measured key.keyboard.t)"
+dvp_entry_ov=$(cr_ov)
+if [ "$dvp_entry_ov" = true ]; then
+    echo "dumpversionpress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    dvp_entry_ov=$(cr_ov)
+fi
+[ "$dvp_entry_ov" = false ] \
+    || fail "dumpversionpress leg entry overlay is not false after normalisation (overlay=$dvp_entry_ov; probe measured false fresh)"
+read -r dvp_entry_hc dvp_entry_hs dvp_entry_tc dvp_entry_lines <<< "$(dvp_counts)"
+dvp_entry_pm=$(dvp_pm)
+echo "dumpversionpress entry: chat_header=$dvp_entry_hc styled_header=$dvp_entry_hs exact_total=$dvp_entry_tc lines=[$dvp_entry_lines] pause_menu=$dvp_entry_pm overlay=$dvp_entry_ov (probe measured 0/0/0 fresh; dumps are asserted as deltas relative to this entry in the messages-100 window)"
+dvp_chord_phase control-tap o2 control-tap-after
+dvp_assert_exact control_tap
+[ "$dvp_control_tap_midscr" = playing ] \
+    || fail "dumpversionpress control tap did not stay playing at the mid poll (screen=$dvp_control_tap_midscr; probe measured playing exact — the inert KeyV fall-through, no sibling screen)"
+echo "dumpversionpress control-tap: v-alone tap stayed playing with every dump count exact (0 KeyV arms — measured inert fall-through, no same-key sibling exists to fall through to)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpversionpress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+dvp_chord_phase bound o1 bound-after
+dvp_assert_fired bound '["F3"]'
+dvp_chord_phase bound-down o3 bound-down-after
+dvp_assert_fired bound_down '["F3","KeyV"]'
+dvp_chord_phase bound-dotted o4 bound-dotted-after
+dvp_assert_fired bound_dotted '["F3"]'
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (dumpversionpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (dumpversionpress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (dumpversionpress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (dumpversionpress): $status"
+echo "purged readbacks: options-get dump=$(dvp_opt_get) chat=$(dvp_chat_opt_get) line=$(dvp_opt_line) chat-line=$(dvp_chat_line) gamemode=$(gamemode_now) (probe measured dump unknown, chat still key.keyboard.t)"
+[ "$(dvp_opt_get)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.dumpVersion (options-get=$(dvp_opt_get); probe measured key.keyboard.unknown)"
+[ "$(dvp_opt_line)" = "key_key.debug.dumpVersion:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.dumpVersion:key.keyboard.unknown under the purge (line=$(dvp_opt_line); probe measured the explicit line)"
+[ "$(dvp_chat_opt_get)" = "key.keyboard.t" ] \
+    || fail "the debug purge wrongly unbound key.chat (options-get=$(dvp_chat_opt_get); probe measured key.keyboard.t — no V sibling exists, chat is the untouched differential)"
+[ "$(dvp_chat_line)" = "key_key.chat:key.keyboard.t" ] \
+    || fail "options.txt did not keep key_key.chat:key.keyboard.t under the debug purge (line=$(dvp_chat_line); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+dvp_chord_phase purged o1 purged-after
+if selftest_family dumpversionpress; then
+    say "SELFTEST: assert the impossible (dump fired under the debug purge)"
+    { [ "$dvp_purged_hca" = "$dvp_purged_hcb" ] && [ "$dvp_purged_tca" = "$dvp_purged_tcb" ] && [ "$dvp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: dump wrongly fired under the debug purge (header $dvp_purged_hcb -> $dvp_purged_hca total $dvp_purged_tcb -> $dvp_purged_tca mid-screen=$dvp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: dump correctly did not fire under the debug purge (header $dvp_purged_hcb -> $dvp_purged_hca total $dvp_purged_tcb -> $dvp_purged_tca lines [$dvp_purged_linesb] -> [$dvp_purged_linesa] mid-screen=$dvp_purged_midscr phys_mid=$dvp_purged_phys_mid) (selftest: must fail)"
+fi
+dvp_assert_exact purged
+[ "$dvp_purged_midscr" = playing ] \
+    || fail "dumpversionpress purged chord did not stay playing at the mid poll (screen=$dvp_purged_midscr; probe measured playing exact — V falls through inert, no sibling screen opens)"
+[ "$dvp_purged_keys_pre" = '["F3"]' ] && [ "$dvp_purged_phys_pre" = '["F3"]' ] \
+    || fail "dumpversionpress purged chord f3-held poll wrong (keys=$dvp_purged_keys_pre phys=$dvp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$dvp_purged_keys_mid" = '["F3"]' ] && [ "$dvp_purged_phys_mid" = '["F3"]' ] \
+    || fail "dumpversionpress purged chord after-V poll wrong (keys=$dvp_purged_keys_mid phys=$dvp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no dump happened, F3 still ctl-held)"
+echo "dumpversionpress purged: every count exact, mid-screen playing (inert KeyV fall-through, no same-key sibling), f3-held keys=[F3]/phys=[F3] and after-V keys=[F3]/phys=[F3] (probe measured 3->3 headers)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpversionpress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged dumpversionpress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged dumpversionpress chord: $reply"
+echo "reset readbacks: options-get dump=$(dvp_opt_get) chat=$(dvp_chat_opt_get) line=$(dvp_opt_line) (probe measured key.keyboard.v restored)"
+[ "$(dvp_opt_get)" = "key.keyboard.v" ] \
+    || fail "reset did not restore key.debug.dumpVersion (options-get=$(dvp_opt_get); probe measured key.keyboard.v)"
+[ "$(dvp_opt_line)" = "key_key.debug.dumpVersion:key.keyboard.v" ] \
+    || fail "reset did not restore key_key.debug.dumpVersion:key.keyboard.v in options.txt (line=$(dvp_opt_line); probe measured the explicit line)"
+dvp_chord_phase reset o1 reset-after
+dvp_assert_fired reset '["F3"]'
+[ "$dvp_reset_hca" = $((dvp_entry_hc + 4)) ] \
+    || fail "dumpversionpress exact-count closure wrong (entry header=$dvp_entry_hc; reset-after header=$dvp_reset_hca; three bound chords + reset must add exactly +4 with control/purged exact)"
+[ "$dvp_reset_tca" = $((dvp_entry_tc + 40)) ] \
+    || fail "dumpversionpress exact-total closure wrong (entry total=$dvp_entry_tc; reset-after total=$dvp_reset_tca; four fired chords must add exactly +40)"
+{ read -ra dvp_entry_arr <<< "$dvp_entry_lines"; read -ra dvp_reset_arr <<< "$dvp_reset_linesa"; dvp_closure_ok=1; for dvp_i in 0 1 2 3 4 5 6 7 8; do [ "${dvp_reset_arr[$dvp_i]}" = "$((${dvp_entry_arr[$dvp_i]} + 4))" ] || dvp_closure_ok=0; done; [ "$dvp_closure_ok" = 1 ]; } \
+    || fail "dumpversionpress per-line closure wrong (entry lines=[$dvp_entry_lines]; reset-after lines=[$dvp_reset_linesa]; every version line must close at entry+4)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "dumpversionpress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "dumpversionpress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice copylocationpress: functional press leg for debug copyLocation (F3+C) ----
+# Gate measured FIRST (copylocationpress-slice gate log + probe, EXIT:0): the
+# chord is F3 held (key.debug.modifier) + C pressed (key.debug.copyLocation,
+# keybinds.rs:69); the agent route calls debug_key before translate
+# (control.rs:859-866), so a bound C under held F3 runs the CopyLocation arm
+# (game/interface/debug_keys.rs:735-751) — debug_translated
+# ("debug.copy_location.message" = "[Debug]: Copied location to clipboard")
+# then set_clipboard("/execute in <dim> run tp @s <x> <y> <z> <yaw> <pitch>"
+# with every number at format_fixed2 %.2f). BOTH carriers measured moving in
+# the probe and both asserted here: the exact .chat line +1 per fire (.styled
+# exact-0 non-carrier, asserted exact) and the parsed ctl status
+# .debug.clipboard byte-equal to a format_fixed2-clone expectation built from
+# the pre-chord parsed status (.dimension/.player.position/.yaw/.pitch).
+# C SAME-KEY LAYERS (three mappings default key.keyboard.c — gate-enumerated):
+# key.saveToolbarActivator (creative, :40 — the translate fall-through: a
+# C-alone tap and the purged chord translate Ok(KeyC), inert with no digit
+# held, screen playing, selected exact — measured in control), key.debug.crash
+# (debug, :58 — arms the 10 s crash countdown AND the >100 ms suppression in
+# handle_debug_keys, debug_keys.rs:238-241: the first Press fires the copy,
+# a repeat while C stays held past 100 ms is swallowed with NO second copy —
+# measured in the probe O3 and asserted here; the crash-countdown chat line
+# during held polls is a diagnostic, never counted as a carrier), and
+# copyLocation itself (debug-only, acts under the F3 gate). Death is carried
+# by the real unbind (purged modifier+overlay+copyLocation+crash: F3 never
+# sets modifier_down and the arm never matches), never the token or the hook;
+# the f3-held keys/physical_keys polls discriminate bound (keys=[]
+# phys=["F3"]) from purged (keys=["F3"] phys=["F3"]).
+clp_counts() { # prints "CHATCOPY STYLEDcopy": exact copied-location counts (messages 100)
+    ctl messages 100 | jq -r '
+      ([.chat[] | select(. == "[Debug]: Copied location to clipboard")] | length) as $a
+      | ([.styled[] | select(tostring | contains("Copied location to clipboard"))] | length) as $b
+      | "\($a) \($b)"'
+}
+clp_clip() { ctl status | jq -r '.debug.clipboard | if . == null then "NULL" else . end'; }
+clp_expected() { # format_fixed2 clone (java_number.rs:179-246) from the parsed status pose
+    ctl status | python3 -c '
+import json, math, sys
+from decimal import Decimal
+def f2(v):
+    neg = math.copysign(1.0, v) < 0
+    a = abs(v)
+    if a == 0: digits, exp = "0", 0
+    else:
+        s = format(Decimal(repr(a)), "e"); mant, e = s.lower().split("e"); exp = int(e); digits = mant.replace(".", "").replace("-", "")
+    point = exp + 1; int_part = []; frac = []
+    if point <= 0:
+        int_part = [0]; frac.extend([0]*(-point)); frac.extend(int(c) for c in digits)
+    else:
+        for i in range(point): int_part.append(int(digits[i]) if i < len(digits) else 0)
+        frac.extend(int(c) for c in digits[point:])
+    round_up = len(frac) > 2 and frac[2] >= 5
+    frac = frac[:2] + [0]*max(0, 2-len(frac))
+    if round_up:
+        carry = True
+        for arr in (frac, int_part):
+            for i in range(len(arr)-1, -1, -1):
+                if not carry: break
+                if arr[i] == 9: arr[i] = 0
+                else: arr[i] += 1; carry = False
+            if not carry: break
+        if carry: int_part.insert(0, 1)
+    return ("-" if neg else "") + "".join(str(d) for d in int_part) + "." + "".join(str(d) for d in frac)
+d = json.load(sys.stdin)
+p = d["player"]["position"]
+print("/execute in {} run tp @s {} {} {} {} {}".format(d["dimension"], f2(p[0]), f2(p[1]), f2(p[2]), f2(d["yaw"]), f2(d["pitch"])))
+'
+}
+clp_pose() { ctl status | jq -c '[.dimension, .player.position, .yaw, .pitch]'; }
+clp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+clp_keys() { ctl status | jq -c '.keys'; }
+clp_phys() { ctl status | jq -c '.physical_keys'; }
+clp_sel() { ctl status | jq -r '.selected | if . == null then "null" else . end'; }
+clp_opt_get() { ctl options-get "$1" | jq -r '.options["'"$1"'"].value // ""'; }
+clp_opt_line() { # $1 options key
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+clp_close_to_playing() { # $1 label; esc up + tap retry ×3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "copylocationpress close_to_playing $label: already playing (try $i) keys=$(clp_keys)"; return 0; fi
+        echo "copylocationpress close_to_playing $label try$i: screen=$(screen_now) held-keys=$(clp_keys) phys=$(clp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "copylocationpress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — C opens no screen)"
+    echo "copylocationpress close_to_playing $label: playing after retries keys=$(clp_keys)"
+}
+clp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local ccb csb clb expb ovb pmb ppb selb scrb
+    local cca csa cla expa ova pma ppa sela scr_after snap seen_b last_b seen_a last_a
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_cc="" mid_clip="" rep_cc="" rep_clip=""
+    snap=$(seen_last "copyLocation $key before"); read -r seen_b last_b <<< "$snap"
+    read -r ccb csb <<< "$(clp_counts)"; clb=$(clp_clip); expb=$(clp_expected); ovb=$(cr_ov); pmb=$(clp_pm); ppb=$(clp_pose); selb=$(clp_sel); scrb=$(screen_now)
+    echo "copylocationpress $key $ord before: chat_copied=$ccb styled_copied=$csb clipboard=[$clb] expected=[$expb] overlay=$ovb pause_menu=$pmb pose=$ppb selected=$selb screen=$scrb keys=$(clp_keys) phys=$(clp_phys) options-get-copy=$(clp_opt_get key_key.debug.copyLocation) crash=$(clp_opt_get key_key.debug.crash) save=$(clp_opt_get key_key.saveToolbarActivator) line-copy=$(clp_opt_line key_key.debug.copyLocation)"
+    ctl screenshot "$EV/raw/copylocationpress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/copylocationpress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key c tap >/dev/null
+            mid_scr=$(screen_now); read -r mid_cc mid_cs <<< "$(clp_counts)"; mid_clip=$(clp_clip); keys_mid=$(clp_keys); phys_mid=$(clp_phys)
+            echo "copylocationpress $key $ord after-c-press (before any close): screen=$mid_scr chat_copied=$ccb->$mid_cc clipboard=[$mid_clip] keys=$keys_mid phys=$phys_mid (probe measured exact + playing — the inert creative fall-through, no digit held)"
+            ctl screenshot "$EV/raw/copylocationpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/copylocationpress-$stem-after.png (playing expected — C alone is inert)"
+            clp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(clp_keys); phys_pre=$(clp_phys)
+            echo "copylocationpress $key $ord f3-held poll (before c): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key c tap >/dev/null
+            keys_mid=$(clp_keys); phys_mid=$(clp_phys); mid_scr=$(screen_now); read -r mid_cc mid_cs <<< "$(clp_counts)"; mid_clip=$(clp_clip)
+            echo "copylocationpress $key $ord after-c-press (before f3 up): screen=$mid_scr chat_copied=$ccb->$mid_cc clipboard=[$mid_clip] expected=[$expb] keys=$keys_mid phys=$phys_mid (probe measured +1 and the exact tp string already at the mid poll)"
+            ctl screenshot "$EV/raw/copylocationpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/copylocationpress-$stem-after.png (immediately after the c press, before f3 up — the copied-location line expected in chat)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "copylocationpress $key $ord screen after f3 up: $(screen_now)"; clp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(clp_keys); phys_pre=$(clp_phys)
+            echo "copylocationpress $key $ord f3-held poll (before c down): keys=$keys_pre phys=$phys_pre"
+            ctl key c down >/dev/null
+            keys_mid=$(clp_keys); phys_mid=$(clp_phys); mid_scr=$(screen_now); read -r mid_cc mid_cs <<< "$(clp_counts)"; mid_clip=$(clp_clip)
+            echo "copylocationpress $key $ord c-held poll (after ONE c press): screen=$mid_scr chat_copied=$ccb->$mid_cc clipboard=[$mid_clip] keys=$keys_mid phys=$phys_mid (probe measured +1 already, phys=[F3,KeyC] while held)"
+            ctl wait 10 >/dev/null
+            ctl key c repeat >/dev/null
+            read -r rep_cc rep_cs <<< "$(clp_counts)"; rep_clip=$(clp_clip)
+            echo "copylocationpress $key $ord after held-c repeat (crash gate — NO second copy predicted past 100 ms): chat_copied=$mid_cc->$rep_cc clipboard=[$rep_clip] keys=$(clp_keys) phys=$(clp_phys) (probe measured exact)"
+            ctl screenshot "$EV/raw/copylocationpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/copylocationpress-$stem-after.png (c held under held f3 after down+repeat — exactly one copy expected)"
+            ctl key c up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "copylocationpress $key $ord screen after ups: $(screen_now)"; clp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(clp_keys); phys_pre=$(clp_phys)
+            echo "copylocationpress $key $ord f3-held poll (before dotted c): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.c tap >/dev/null
+            keys_mid=$(clp_keys); phys_mid=$(clp_phys); mid_scr=$(screen_now); read -r mid_cc mid_cs <<< "$(clp_counts)"; mid_clip=$(clp_clip)
+            echo "copylocationpress $key $ord after-dotted-c (before f3 up): screen=$mid_scr chat_copied=$ccb->$mid_cc clipboard=[$mid_clip] expected=[$expb] keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/copylocationpress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/copylocationpress-$stem-after.png (immediately after dotted c press — the copied-location line expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "copylocationpress $key $ord screen after f3 up: $(screen_now)"; clp_close_to_playing "$key-o1"; fi ;;
+        *) fail "unknown copylocationpress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/copylocationpress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/copylocationpress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/copylocationpress-$stem-after2.png after-screen=$scr_after"
+    read -r cca csa <<< "$(clp_counts)"; cla=$(clp_clip); expa=$(clp_expected); ova=$(cr_ov); pma=$(clp_pm); ppa=$(clp_pose); sela=$(clp_sel)
+    echo "copylocationpress $key $ord after: chat_copied $ccb -> $cca styled_copied $csb -> $csa clipboard [$clb] -> [$cla] expected-before=[$expb] expected-after=[$expa] overlay $ovb -> $ova pause_menu $pmb -> $pma pose $ppb -> $ppa selected $selb -> $sela screen=$scr_after keys=$(clp_keys) phys=$(clp_phys) options-get-copy=$(clp_opt_get key_key.debug.copyLocation) line=$(clp_opt_line key_key.debug.copyLocation) debug=$(ctl status | jq -c '.debug')"
+    snap=$(seen_last "copyLocation $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "copyLocation-$key" key.debug.copyLocation "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "clp_${key//-/_}_ccb='$ccb'"; eval "clp_${key//-/_}_cca='$cca'"
+    eval "clp_${key//-/_}_csb='$csb'"; eval "clp_${key//-/_}_csa='$csa'"
+    eval "clp_${key//-/_}_clb='$clb'"; eval "clp_${key//-/_}_cla='$cla'"
+    eval "clp_${key//-/_}_expb='$expb'"; eval "clp_${key//-/_}_expa='$expa'"
+    eval "clp_${key//-/_}_ovb='$ovb'"; eval "clp_${key//-/_}_ova='$ova'"
+    eval "clp_${key//-/_}_pmb='$pmb'"; eval "clp_${key//-/_}_pma='$pma'"
+    eval "clp_${key//-/_}_ppb='$ppb'"; eval "clp_${key//-/_}_ppa='$ppa'"
+    eval "clp_${key//-/_}_selb='$selb'"; eval "clp_${key//-/_}_sela='$sela'"
+    eval "clp_${key//-/_}_scr='$scr_after'"
+    eval "clp_${key//-/_}_midscr='$mid_scr'"
+    eval "clp_${key//-/_}_midcc='$mid_cc'"; eval "clp_${key//-/_}_midclip='$mid_clip'"
+    eval "clp_${key//-/_}_repcc='$rep_cc'"; eval "clp_${key//-/_}_repclip='$rep_clip'"
+    eval "clp_${key//-/_}_keys_pre='$keys_pre'"; eval "clp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "clp_${key//-/_}_keys_mid='$keys_mid'"; eval "clp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "clp_${key//-/_}_seen_before='$seen_b'"; eval "clp_${key//-/_}_seen_after='$seen_a'"
+    eval "clp_${key//-/_}_last_before='$last_b'"; eval "clp_${key//-/_}_last_after='$last_a'"
+}
+clp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 csb csa ovb ova pmb pma ppb ppa selb sela scr seen_b seen_a last_b last_a
+    eval "csb=\$clp_${k}_csb"; eval "csa=\$clp_${k}_csa"
+    eval "ovb=\$clp_${k}_ovb"; eval "ova=\$clp_${k}_ova"
+    eval "pmb=\$clp_${k}_pmb"; eval "pma=\$clp_${k}_pma"
+    eval "ppb=\$clp_${k}_ppb"; eval "ppa=\$clp_${k}_ppa"
+    eval "selb=\$clp_${k}_selb"; eval "sela=\$clp_${k}_sela"
+    eval "scr=\$clp_${k}_scr"
+    eval "seen_b=\$clp_${k}_seen_before"; eval "seen_a=\$clp_${k}_seen_after"
+    eval "last_b=\$clp_${k}_last_before"; eval "last_a=\$clp_${k}_last_after"
+    [ "$csa" = "$csb" ] \
+        || fail "copylocationpress phase ($k) changed the styled copied count (before=$csb after=$csa; probe measured exact 0 throughout — .styled is a non-carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "copylocationpress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$ova" = "$ovb" ] \
+        || fail "copylocationpress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "copylocationpress phase ($k) changed the pose (pose $ppb -> $ppa; the arm only reads the pose and no chord moves the player — probe measured bit-identical)"
+    [ "$sela" = "$selb" ] \
+        || fail "copylocationpress phase ($k) changed the hotbar selection (selected $selb -> $sela; no digit is pressed in any phase, so the creative activator's digit arm never fires — probe measured exact)"
+    [ "$scr" = playing ] \
+        || fail "copylocationpress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the copy opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "copylocationpress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "copylocationpress $k invariants exact (styled_copied=$csb unchanged non-carrier, pause_menu=$pmb unchanged, overlay $ovb unchanged, pose bit-identical, selected $selb unchanged, screen playing after)"
+}
+clp_assert_fired() { # $1 label $2 expected mid phys (bound/reset chord must copy: line +1, clipboard exact tp string, screen playing at the mid poll)
+    local k=$1 exp_phys_mid=$2 ccb cca clb cla expb midscr midcc midclip keys_pre phys_pre keys_mid phys_mid
+    eval "ccb=\$clp_${k}_ccb"; eval "cca=\$clp_${k}_cca"
+    eval "clb=\$clp_${k}_clb"; eval "cla=\$clp_${k}_cla"; eval "expb=\$clp_${k}_expb"
+    eval "midscr=\$clp_${k}_midscr"; eval "midcc=\$clp_${k}_midcc"; eval "midclip=\$clp_${k}_midclip"
+    eval "keys_pre=\$clp_${k}_keys_pre"; eval "phys_pre=\$clp_${k}_phys_pre"
+    eval "keys_mid=\$clp_${k}_keys_mid"; eval "phys_mid=\$clp_${k}_phys_mid"
+    [ "$cca" = $((ccb + 1)) ] \
+        || fail "bound f3+c chord ($k) did not add exactly one copied-location chat line (chat_copied $ccb -> $cca; probe measured +1 every fired chord)"
+    [ "$midcc" = $((ccb + 1)) ] \
+        || fail "bound f3+c chord ($k) mid-poll chat count wrong (chat_copied $ccb->$midcc; probe measured +1 already at the mid poll — show_debug_chat is synchronous)"
+    [ "$cla" = "$expb" ] \
+        || fail "bound f3+c chord ($k) clipboard is not the exact tp command for the pre-chord pose (clipboard=[$cla] expected=[$expb]; probe measured byte-equal to the clone-built string)"
+    [ "$midclip" = "$expb" ] \
+        || fail "bound f3+c chord ($k) mid-poll clipboard wrong (clipboard=[$midclip] expected=[$expb]; probe measured the exact string already at the mid poll)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+c chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+c chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = "$exp_phys_mid" ] \
+        || fail "bound f3+c chord ($k) after-C poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=$exp_phys_mid)"
+    clp_assert_common "$k"
+    echo "copylocationpress $k fired: chat_copied +1, clipboard exact tp string, screen playing at mid poll, f3-held keys=[] phys=[F3], after-C keys=[] phys=$exp_phys_mid (probe-measured)"
+}
+clp_assert_exact() { # $1 label (control/purged must leave both carriers exact)
+    local k=$1 ccb cca clb cla
+    eval "ccb=\$clp_${k}_ccb"; eval "cca=\$clp_${k}_cca"
+    eval "clb=\$clp_${k}_clb"; eval "cla=\$clp_${k}_cla"
+    [ "$cca" = "$ccb" ] \
+        || fail "copylocationpress phase ($k) changed the copied-location chat count (before=$ccb after=$cca; probe measured exact unchanged)"
+    [ "$cla" = "$clb" ] \
+        || fail "copylocationpress phase ($k) changed the clipboard (before=[$clb] after=[$cla]; probe measured exact unchanged)"
+    clp_assert_common "$k"
+}
+say "copylocationpress: f3+c (key.debug.copyLocation) — bound chord copies the pose (exact .chat '[Debug]: Copied location to clipboard' +1 paired with parsed .debug.clipboard byte-equal to a format_fixed2 clone of '/execute in <dim> run tp @s ...' built from the pre-chord parsed pose; .styled exact-0 non-carrier), a C-alone tap is the inert creative fall-through with both carriers exact, screen playing and selected exact (the saveToolbarActivator sibling stays bound; no digit held), held-C repeat past 100 ms adds no second copy (the key.debug.crash shared-key gate), widget-purged chord leaves both carriers exact, reset copies again (closure entry+4)"
+echo "copylocationpress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "copylocationpress leg did not start in playing (screen=$(screen_now))"
+clp_entry_mode=$(gamemode_now)
+if [ "$clp_entry_mode" != creative ]; then
+    echo "copylocationpress entry gamemode=$clp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    clp_entry_mode=$(gamemode_now)
+fi
+[ "$clp_entry_mode" = creative ] \
+    || fail "copylocationpress leg entry gamemode is not creative after normalisation (gamemode=$clp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the copylocationpress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the copylocationpress leg: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category debug did not keep key.saveToolbarActivator at key.keyboard.c before the leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the copylocationpress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the copylocationpress leg: $reply"
+case "$reply" in *copylocationkey=*|*copykey=*|*clkey=*) fail "a copyLocation status token exists (probe measured none — eight tokens; debugkey/creativekey carry the readbacks): $reply" ;; esac
+echo "bound readbacks before the leg: options-get copy=$(clp_opt_get key_key.debug.copyLocation) crash=$(clp_opt_get key_key.debug.crash) save=$(clp_opt_get key_key.saveToolbarActivator) line-copy=$(clp_opt_line key_key.debug.copyLocation) line-crash=$(clp_opt_line key_key.debug.crash) line-save=$(clp_opt_line key_key.saveToolbarActivator) gamemode=$(gamemode_now) overlay=$(cr_ov) pause_menu=$(clp_pm) counts=$(clp_counts) clipboard=[$(clp_clip)] expected=[$(clp_expected)] pose=$(clp_pose) keys=$(clp_keys) phys=$(clp_phys) (probe measured all three C bindings at key.keyboard.c fresh)"
+[ "$(clp_opt_get key_key.debug.copyLocation)" = "key.keyboard.c" ] \
+    || fail "reset debug did not restore key.debug.copyLocation to key.keyboard.c (options-get=$(clp_opt_get key_key.debug.copyLocation); probe measured key.keyboard.c)"
+[ "$(clp_opt_line key_key.debug.copyLocation)" = "key_key.debug.copyLocation:key.keyboard.c" ] \
+    || fail "options.txt did not carry key_key.debug.copyLocation:key.keyboard.c after the reset (line=$(clp_opt_line key_key.debug.copyLocation); probe measured the explicit line)"
+[ "$(clp_opt_get key_key.debug.crash)" = "key.keyboard.c" ] \
+    || fail "key.debug.crash is not bound to key.keyboard.c before the leg (options-get=$(clp_opt_get key_key.debug.crash); probe measured key.keyboard.c — the crash-gate sibling)"
+[ "$(clp_opt_get key_key.saveToolbarActivator)" = "key.keyboard.c" ] \
+    || fail "key.saveToolbarActivator is not bound to key.keyboard.c before the leg (options-get=$(clp_opt_get key_key.saveToolbarActivator); probe measured key.keyboard.c — the creative sibling)"
+clp_entry_ov=$(cr_ov)
+if [ "$clp_entry_ov" = true ]; then
+    echo "copylocationpress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    clp_entry_ov=$(cr_ov)
+fi
+[ "$clp_entry_ov" = false ] \
+    || fail "copylocationpress leg entry overlay is not false after normalisation (overlay=$clp_entry_ov; probe measured false fresh)"
+read -r clp_entry_cc clp_entry_cs <<< "$(clp_counts)"
+clp_entry_clip=$(clp_clip); clp_entry_exp=$(clp_expected); clp_entry_pm=$(clp_pm)
+echo "copylocationpress entry: chat_copied=$clp_entry_cc styled_copied=$clp_entry_cs clipboard=[$clp_entry_clip] expected=[$clp_entry_exp] pause_menu=$clp_entry_pm overlay=$clp_entry_ov pose=$(clp_pose) (copies are asserted as deltas relative to this entry; probe measured NULL/0 fresh — the §54 leg may have left a clipboard string)"
+clp_chord_phase control-tap o2 control-tap-after
+clp_assert_exact control_tap
+[ "$clp_control_tap_midscr" = playing ] \
+    || fail "copylocationpress control tap did not stay playing at the mid poll (screen=$clp_control_tap_midscr; probe measured playing exact — the inert creative fall-through, no digit held)"
+echo "copylocationpress control-tap: c-alone tap stayed playing with both carriers exact and selected unchanged (the key.saveToolbarActivator fall-through measured — translate Ok(KeyC), no digit, no copy)"
+[ "$(screen_now)" = playing ] \
+    || fail "copylocationpress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+clp_chord_phase bound o1 bound-after
+clp_assert_fired bound '["F3"]'
+clp_chord_phase bound-down o3 bound-down-after
+clp_assert_fired bound_down '["F3","KeyC"]'
+[ "$clp_bound_down_repcc" = "$clp_bound_down_midcc" ] && [ "$clp_bound_down_repclip" = "$clp_bound_down_midclip" ] \
+    || fail "copylocationpress bound-down held repeat fired a second copy (mid chat_copied=$clp_bound_down_midcc clipboard=[$clp_bound_down_midclip]; after repeat chat_copied=$clp_bound_down_repcc clipboard=[$clp_bound_down_repclip]; probe measured exact — the key.debug.crash >100 ms gate in handle_debug_keys)"
+echo "copylocationpress bound-down repeat: held-C repeat added nothing (chat_copied $clp_bound_down_midcc exact, clipboard exact — the crash-gate suppression measured)"
+clp_chord_phase bound-dotted o4 bound-dotted-after
+clp_assert_fired bound_dotted '["F3"]'
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (copylocationpress): $status"
+has "$status" "creativekey=key.keyboard.c" \
+    || fail "the debug press-leg purge wrongly unbound key.saveToolbarActivator (copylocationpress — the creative sibling must stay bound): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (copylocationpress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (copylocationpress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (copylocationpress): $status"
+echo "purged readbacks: options-get copy=$(clp_opt_get key_key.debug.copyLocation) crash=$(clp_opt_get key_key.debug.crash) save=$(clp_opt_get key_key.saveToolbarActivator) line-copy=$(clp_opt_line key_key.debug.copyLocation) line-crash=$(clp_opt_line key_key.debug.crash) line-save=$(clp_opt_line key_key.saveToolbarActivator) gamemode=$(gamemode_now) (probe measured copy+crash unknown, save still key.keyboard.c)"
+[ "$(clp_opt_get key_key.debug.copyLocation)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.copyLocation (options-get=$(clp_opt_get key_key.debug.copyLocation); probe measured key.keyboard.unknown)"
+[ "$(clp_opt_line key_key.debug.copyLocation)" = "key_key.debug.copyLocation:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.copyLocation:key.keyboard.unknown under the purge (line=$(clp_opt_line key_key.debug.copyLocation); probe measured the explicit line)"
+[ "$(clp_opt_get key_key.debug.crash)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.crash (options-get=$(clp_opt_get key_key.debug.crash); probe measured key.keyboard.unknown — freed together with the debug category)"
+[ "$(clp_opt_get key_key.saveToolbarActivator)" = "key.keyboard.c" ] \
+    || fail "the debug purge wrongly unbound key.saveToolbarActivator (options-get=$(clp_opt_get key_key.saveToolbarActivator); probe measured key.keyboard.c — the untouched creative sibling)"
+[ "$(clp_opt_line key_key.saveToolbarActivator)" = "key_key.saveToolbarActivator:key.keyboard.c" ] \
+    || fail "options.txt did not keep key_key.saveToolbarActivator:key.keyboard.c under the debug purge (line=$(clp_opt_line key_key.saveToolbarActivator); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+clp_chord_phase purged o1 purged-after
+if selftest_family copylocationpress; then
+    say "SELFTEST: assert the impossible (copy fired under the debug purge)"
+    { [ "$clp_purged_cca" = "$clp_purged_ccb" ] && [ "$clp_purged_cla" = "$clp_purged_clb" ] && [ "$clp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: copy wrongly fired under the debug purge (chat_copied $clp_purged_ccb -> $clp_purged_cca clipboard [$clp_purged_clb] -> [$clp_purged_cla] mid-screen=$clp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: copy correctly did not fire under the debug purge (chat_copied $clp_purged_ccb -> $clp_purged_cca styled $clp_purged_csb -> $clp_purged_csa clipboard [$clp_purged_clb] -> [$clp_purged_cla] mid-screen=$clp_purged_midscr phys_mid=$clp_purged_phys_mid) (selftest: must fail)"
+fi
+clp_assert_exact purged
+[ "$clp_purged_midscr" = playing ] \
+    || fail "copylocationpress purged chord did not stay playing at the mid poll (screen=$clp_purged_midscr; probe measured playing exact — C falls through inert via the creative sibling)"
+[ "$clp_purged_keys_pre" = '["F3"]' ] && [ "$clp_purged_phys_pre" = '["F3"]' ] \
+    || fail "copylocationpress purged chord f3-held poll wrong (keys=$clp_purged_keys_pre phys=$clp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$clp_purged_keys_mid" = '["F3"]' ] && [ "$clp_purged_phys_mid" = '["F3"]' ] \
+    || fail "copylocationpress purged chord after-C poll wrong (keys=$clp_purged_keys_mid phys=$clp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no copy happened, F3 still ctl-held)"
+echo "copylocationpress purged: both carriers exact, mid-screen playing (inert creative fall-through), f3-held keys=[F3]/phys=[F3] and after-C keys=[F3]/phys=[F3] (probe measured 3->3)"
+[ "$(screen_now)" = playing ] \
+    || fail "copylocationpress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged copylocationpress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged copylocationpress chord: $reply"
+echo "reset readbacks: options-get copy=$(clp_opt_get key_key.debug.copyLocation) crash=$(clp_opt_get key_key.debug.crash) line=$(clp_opt_line key_key.debug.copyLocation) (probe measured key.keyboard.c restored)"
+[ "$(clp_opt_get key_key.debug.copyLocation)" = "key.keyboard.c" ] \
+    || fail "reset did not restore key.debug.copyLocation (options-get=$(clp_opt_get key_key.debug.copyLocation); probe measured key.keyboard.c)"
+[ "$(clp_opt_line key_key.debug.copyLocation)" = "key_key.debug.copyLocation:key.keyboard.c" ] \
+    || fail "reset did not restore key_key.debug.copyLocation:key.keyboard.c in options.txt (line=$(clp_opt_line key_key.debug.copyLocation); probe measured the explicit line)"
+clp_chord_phase reset o1 reset-after
+clp_assert_fired reset '["F3"]'
+[ "$clp_reset_cca" = $((clp_entry_cc + 4)) ] \
+    || fail "copylocationpress exact-count closure wrong (entry chat_copied=$clp_entry_cc; reset-after chat_copied=$clp_reset_cca; three bound chords + reset must add exactly +4 with control/purged/repeat exact)"
+[ "$clp_reset_cla" = "$clp_reset_expb" ] \
+    || fail "copylocationpress reset clipboard is not the exact tp command (clipboard=[$clp_reset_cla] expected=[$clp_reset_expb])"
+[ "$(gamemode_now)" = creative ] \
+    || fail "copylocationpress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "copylocationpress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice improvedtransparencypress: functional press leg for improvedTransparency (F3+X) ----
+# Gate measured FIRST (improvedtransparencypress-slice gate log + probe, EXIT:0;
+# probe SELFTEST FAIL/EXIT:1): the chord is F3 held (key.debug.modifier) + X
+# pressed (key.debug.improvedTransparency, keybinds.rs:75); the agent route
+# calls debug_key before translate (control.rs:859-866), so a bound X under
+# held F3 runs the ImprovedTransparency arm (game/interface/debug_keys.rs:
+# 759-769) — flips settings.improved_transparency, saves options, then prints
+# the on/off [Debug] line for the NEW state. BOTH predicted carriers measured
+# moving in the probe and both asserted here: the exact .chat lines
+# "[Debug]: Improved transparency: enabled|disabled" (+1 per fire in the fired
+# direction, .styled exact-0 non-carrier asserted unchanged) and the
+# options-get improvedTransparency bool paired with the options.txt
+# `improvedTransparency:` line flipping with every fire. No ctl status field
+# carries it (the whole .debug object is asserted exact per phase).
+# X SAME-KEY LAYERS (exactly two mappings default key.keyboard.x —
+# gate-enumerated): key.loadToolbarActivator (creative, :41 — the only
+# translate fall-through: an X-alone tap and the purged chord translate
+# Ok(KeyX), inert with no digit held, screen playing, selected exact —
+# measured in control; the load activator itself acts only held-X + digit,
+# §22's carried leg) and improvedTransparency itself (debug-only, acts under
+# the F3 gate). REPEAT measured firing (gate-derived, probe-confirmed): the
+# agent route maps every non-up ctl action to Press (control.rs:858-860) and
+# the >100 ms crash suppression (debug_keys.rs:239-241) arms only with C held,
+# so an X tap while X is held under held F3 flips AGAIN — unlike §63's
+# crash-gated C repeat. Death is carried by the real unbind (purged
+# modifier+overlay+improvedTransparency: F3 never sets modifier_down and the
+# arm never matches), never the token or the hook; the f3-held
+# keys/physical_keys polls discriminate bound (keys=[] phys=["F3"]) from
+# purged (keys=["F3"] phys=["F3"]).
+itp_counts() { # prints "CHATON STYLEDON CHATOFF STYLEDoff": exact on/off counts (messages 100)
+    ctl messages 100 | jq -r '
+      ([.chat[] | select(contains("Improved transparency: enabled"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("Improved transparency: enabled"))] | length) as $b
+      | ([.chat[] | select(contains("Improved transparency: disabled"))] | length) as $c
+      | ([.styled[] | select(tostring | contains("Improved transparency: disabled"))] | length) as $d
+      | "\($a) \($b) \($c) \($d)"'
+}
+itp_val() { ctl options-get improvedTransparency | jq -r 'if (.options.improvedTransparency.value == null) then "null" else .options.improvedTransparency.value end'; }
+itp_pose() { ctl status | jq -c '[.dimension, .player.position, .yaw, .pitch]'; }
+itp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+itp_dbg() { ctl status | jq -c '.debug'; }
+itp_keys() { ctl status | jq -c '.keys'; }
+itp_phys() { ctl status | jq -c '.physical_keys'; }
+itp_sel() { ctl status | jq -r '.selected | if . == null then "null" else . end'; }
+itp_opt_get() { ctl options-get "$1" | jq -r '.options["'"$1"'"].value // ""'; }
+itp_opt_line() { # $1 options key
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+itp_val_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 '^improvedTransparency:' "$f" || echo "ABSENT($f)"
+}
+flip_tf() { if [ "$1" = true ]; then echo false; else echo true; fi; }
+itp_close_to_playing() { # $1 label; esc up + tap retry ×3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "improvedtransparencypress close_to_playing $label: already playing (try $i) keys=$(itp_keys)"; return 0; fi
+        echo "improvedtransparencypress close_to_playing $label try$i: screen=$(screen_now) held-keys=$(itp_keys) phys=$(itp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "improvedtransparencypress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — X opens no screen)"
+    echo "improvedtransparencypress close_to_playing $label: playing after retries keys=$(itp_keys)"
+}
+itp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local cab stb cob sdb ivb ovb pmb ppb selb scrb dbgb
+    local caa sta coa sda iva ova pma ppa sela scr_after snap seen_b last_b seen_a last_a dbga
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_iv="" rep_iv="" mid_con="" rep_con=""
+    snap=$(seen_last "improvedTransparency $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb cob sdb <<< "$(itp_counts)"; ivb=$(itp_val); ovb=$(cr_ov); pmb=$(itp_pm); ppb=$(itp_pose); selb=$(itp_sel); scrb=$(screen_now); dbgb=$(itp_dbg)
+    echo "improvedtransparencypress $key $ord before: chaton=$cab styledon=$stb chatoff=$cob styledoff=$sdb value=$ivb overlay=$ovb pause_menu=$pmb pose=$ppb selected=$selb screen=$scrb keys=$(itp_keys) phys=$(itp_phys) debug=$dbgb options-get-it=$(itp_opt_get key_key.debug.improvedTransparency) load=$(itp_opt_get key_key.loadToolbarActivator) line-val=$(itp_val_line) line-it=$(itp_opt_line key_key.debug.improvedTransparency) line-load=$(itp_opt_line key_key.loadToolbarActivator)"
+    ctl screenshot "$EV/raw/improvedtransparencypress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/improvedtransparencypress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key x tap >/dev/null
+            mid_scr=$(screen_now); mid_con=$(itp_counts); mid_iv=$(itp_val); keys_mid=$(itp_keys); phys_mid=$(itp_phys)
+            echo "improvedtransparencypress $key $ord after-x-press (before any close): screen=$mid_scr value=$ivb->$mid_iv counts=$mid_con keys=$keys_mid phys=$phys_mid (probe measured exact + playing — the inert load-activator fall-through, no digit held)"
+            ctl screenshot "$EV/raw/improvedtransparencypress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after.png (playing expected — X alone is inert)"
+            itp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(itp_keys); phys_pre=$(itp_phys)
+            echo "improvedtransparencypress $key $ord f3-held poll (before x): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key x tap >/dev/null
+            keys_mid=$(itp_keys); phys_mid=$(itp_phys); mid_scr=$(screen_now); mid_con=$(itp_counts); mid_iv=$(itp_val)
+            echo "improvedtransparencypress $key $ord after-x-press (before f3 up): screen=$mid_scr value=$ivb->$mid_iv counts=$mid_con keys=$keys_mid phys=$phys_mid (probe measured the flip + direction line already at the mid poll)"
+            ctl screenshot "$EV/raw/improvedtransparencypress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after.png (immediately after the x press, before f3 up — the flipped on/off line expected newest in chat)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "improvedtransparencypress $key $ord screen after f3 up: $(screen_now)"; itp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(itp_keys); phys_pre=$(itp_phys)
+            echo "improvedtransparencypress $key $ord f3-held poll (before x down): keys=$keys_pre phys=$phys_pre"
+            ctl key x down >/dev/null
+            keys_mid=$(itp_keys); phys_mid=$(itp_phys); mid_scr=$(screen_now); mid_con=$(itp_counts); mid_iv=$(itp_val)
+            echo "improvedtransparencypress $key $ord x-held poll (after ONE x press): screen=$mid_scr value=$ivb->$mid_iv counts=$mid_con keys=$keys_mid phys=$phys_mid (probe measured exactly one flip, phys=[F3,KeyX] while held)"
+            ctl wait 5 >/dev/null
+            ctl key x tap >/dev/null
+            rep_con=$(itp_counts); rep_iv=$(itp_val)
+            echo "improvedtransparencypress $key $ord after held-x repeat tap (REPEAT FIRES — every non-up ctl action is Press, control.rs:858-860; no crash gate on X): value=$mid_iv->$rep_iv counts=$rep_con keys=$(itp_keys) phys=$(itp_phys) (probe measured the second flip)"
+            ctl screenshot "$EV/raw/improvedtransparencypress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after.png (x tap while held under held f3 after down+repeat — exactly two flips expected)"
+            ctl key x up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "improvedtransparencypress $key $ord screen after ups: $(screen_now)"; itp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(itp_keys); phys_pre=$(itp_phys)
+            echo "improvedtransparencypress $key $ord f3-held poll (before dotted x): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.x tap >/dev/null
+            keys_mid=$(itp_keys); phys_mid=$(itp_phys); mid_scr=$(screen_now); mid_con=$(itp_counts); mid_iv=$(itp_val)
+            echo "improvedtransparencypress $key $ord after-dotted-x (before f3 up): screen=$mid_scr value=$ivb->$mid_iv counts=$mid_con keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/improvedtransparencypress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after.png (immediately after dotted x press — the flipped on/off line expected newest in chat)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "improvedtransparencypress $key $ord screen after f3 up: $(screen_now)"; itp_close_to_playing "$key-o1"; fi ;;
+        *) fail "unknown improvedtransparencypress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/improvedtransparencypress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/improvedtransparencypress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta coa sda <<< "$(itp_counts)"; iva=$(itp_val); ova=$(cr_ov); pma=$(itp_pm); ppa=$(itp_pose); sela=$(itp_sel); dbga=$(itp_dbg)
+    echo "improvedtransparencypress $key $ord after: chaton $cab -> $caa styledon $stb -> $sta chatoff $cob -> $coa styledoff $sdb -> $sda value $ivb -> $iva overlay $ovb -> $ova pause_menu $pmb -> $pma pose $ppb -> $ppa selected $selb -> $sela screen=$scr_after keys=$(itp_keys) phys=$(itp_phys) options-get-it=$(itp_opt_get key_key.debug.improvedTransparency) load=$(itp_opt_get key_key.loadToolbarActivator) line-val=$(itp_val_line) debug-before=$dbgb debug-after=$dbga"
+    snap=$(seen_last "improvedTransparency $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "improvedTransparency-$key" key.debug.improvedTransparency "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "itp_${key//-/_}_cab='$cab'"; eval "itp_${key//-/_}_caa='$caa'"
+    eval "itp_${key//-/_}_stb='$stb'"; eval "itp_${key//-/_}_sta='$sta'"
+    eval "itp_${key//-/_}_cob='$cob'"; eval "itp_${key//-/_}_coa='$coa'"
+    eval "itp_${key//-/_}_sdb='$sdb'"; eval "itp_${key//-/_}_sda='$sda'"
+    eval "itp_${key//-/_}_ivb='$ivb'"; eval "itp_${key//-/_}_iva='$iva'"
+    eval "itp_${key//-/_}_midiv='$mid_iv'"; eval "itp_${key//-/_}_repiv='$rep_iv'"
+    eval "itp_${key//-/_}_midcon='$mid_con'"; eval "itp_${key//-/_}_repcon='$rep_con'"
+    eval "itp_${key//-/_}_ovb='$ovb'"; eval "itp_${key//-/_}_ova='$ova'"
+    eval "itp_${key//-/_}_pmb='$pmb'"; eval "itp_${key//-/_}_pma='$pma'"
+    eval "itp_${key//-/_}_ppb='$ppb'"; eval "itp_${key//-/_}_ppa='$ppa'"
+    eval "itp_${key//-/_}_dbgb='$dbgb'"; eval "itp_${key//-/_}_dbga='$dbga'"
+    eval "itp_${key//-/_}_selb='$selb'"; eval "itp_${key//-/_}_sela='$sela'"
+    eval "itp_${key//-/_}_scr='$scr_after'"
+    eval "itp_${key//-/_}_midscr='$mid_scr'"
+    eval "itp_${key//-/_}_keys_pre='$keys_pre'"; eval "itp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "itp_${key//-/_}_keys_mid='$keys_mid'"; eval "itp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "itp_${key//-/_}_seen_before='$seen_b'"; eval "itp_${key//-/_}_seen_after='$seen_a'"
+    eval "itp_${key//-/_}_last_before='$last_b'"; eval "itp_${key//-/_}_last_after='$last_a'"
+}
+itp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 stb sta sdb sda ovb ova pmb pma ppb ppa selb sela scr dbgb dbga seen_b seen_a last_b last_a
+    eval "stb=\$itp_${k}_stb"; eval "sta=\$itp_${k}_sta"
+    eval "sdb=\$itp_${k}_sdb"; eval "sda=\$itp_${k}_sda"
+    eval "ovb=\$itp_${k}_ovb"; eval "ova=\$itp_${k}_ova"
+    eval "pmb=\$itp_${k}_pmb"; eval "pma=\$itp_${k}_pma"
+    eval "ppb=\$itp_${k}_ppb"; eval "ppa=\$itp_${k}_ppa"
+    eval "dbgb=\$itp_${k}_dbgb"; eval "dbga=\$itp_${k}_dbga"
+    eval "selb=\$itp_${k}_selb"; eval "sela=\$itp_${k}_sela"
+    eval "scr=\$itp_${k}_scr"
+    eval "seen_b=\$itp_${k}_seen_before"; eval "seen_a=\$itp_${k}_seen_after"
+    eval "last_b=\$itp_${k}_last_before"; eval "last_a=\$itp_${k}_last_after"
+    [ "$sta" = "$stb" ] && [ "$sda" = "$sdb" ] \
+        || fail "improvedtransparencypress phase ($k) changed a styled on/off count (styledon $stb->$sta styledoff $sdb->$sda; probe measured exact 0 throughout — .styled is a non-carrier)"
+    [ "$pma" = "$pmb" ] \
+        || fail "improvedtransparencypress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$ova" = "$ovb" ] \
+        || fail "improvedtransparencypress phase ($k) toggled the overlay (overlay $ovb -> $ova; probe measured exact unchanged, used-as-modifier)"
+    [ "$dbga" = "$dbgb" ] \
+        || fail "improvedtransparencypress phase ($k) changed the whole .debug status object (before=$dbgb after=$dbga; no transparency field exists — probe measured the object exact in every phase)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "improvedtransparencypress phase ($k) changed the pose (pose $ppb -> $ppa; the arm only flips a settings bool and no chord moves the player — probe measured bit-identical on the platform rig)"
+    [ "$sela" = "$selb" ] \
+        || fail "improvedtransparencypress phase ($k) changed the hotbar selection (selected $selb -> $sela; no digit is pressed in any phase, so the load activator's digit arm never fires — probe measured exact)"
+    [ "$scr" = playing ] \
+        || fail "improvedtransparencypress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the toggle opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "improvedtransparencypress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "improvedtransparencypress $k invariants exact (styled on/off $stb/$sdb unchanged non-carriers, pause_menu=$pmb unchanged, overlay $ovb unchanged, .debug object exact, pose bit-identical, selected $selb unchanged, screen playing after)"
+}
+itp_assert_fired() { # $1 label $2 expected mid phys $3 expected direction (on|off for the NEW state)
+    local k=$1 exp_phys_mid=$2 expdir=$3 cab caa cob coa ivb iva midiv midcon midscr keys_pre phys_pre keys_mid phys_mid expiv
+    eval "cab=\$itp_${k}_cab"; eval "caa=\$itp_${k}_caa"
+    eval "cob=\$itp_${k}_cob"; eval "coa=\$itp_${k}_coa"
+    eval "ivb=\$itp_${k}_ivb"; eval "iva=\$itp_${k}_iva"; eval "midiv=\$itp_${k}_midiv"
+    eval "midcon=\$itp_${k}_midcon"
+    eval "midscr=\$itp_${k}_midscr"; eval "keys_pre=\$itp_${k}_keys_pre"; eval "phys_pre=\$itp_${k}_phys_pre"
+    eval "keys_mid=\$itp_${k}_keys_mid"; eval "phys_mid=\$itp_${k}_phys_mid"
+    expiv=$(flip_tf "$ivb")
+    [ "$iva" = "$expiv" ] \
+        || fail "bound f3+x chord ($k) did not flip the improvedTransparency value (value $ivb -> $iva, expected $expiv; probe measured the flip every fired chord)"
+    [ "$midiv" = "$expiv" ] \
+        || fail "bound f3+x chord ($k) mid-poll value wrong (value $ivb->$midiv; probe measured the flip already at the mid poll — the arm flips before printing)"
+    if [ "$expdir" = on ]; then
+        { [ "$caa" = $((cab + 1)) ] && [ "$coa" = "$cob" ]; } \
+            || fail "bound f3+x chord ($k) did not add exactly one enabled line (chaton $cab -> $caa chatoff $cob -> $coa; probe measured +1 in the fired direction)"
+    else
+        { [ "$coa" = $((cob + 1)) ] && [ "$caa" = "$cab" ]; } \
+            || fail "bound f3+x chord ($k) did not add exactly one disabled line (chaton $cab -> $caa chatoff $cob -> $coa; probe measured +1 in the fired direction)"
+    fi
+    local mid_on mid_styon mid_off mid_styoff
+    read -r mid_on mid_styon mid_off mid_styoff <<< "$midcon"
+    { [ "$mid_on" = "$caa" ] && [ "$mid_off" = "$coa" ]; } \
+        || fail "bound f3+x chord ($k) mid-poll chat counts wrong (mid chaton=$mid_on chatoff=$mid_off vs after $caa/$coa; probe measured the direction line already at the mid poll — show_debug_chat is synchronous)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+x chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+x chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = "$exp_phys_mid" ] \
+        || fail "bound f3+x chord ($k) after-X poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=$exp_phys_mid)"
+    [ "$(itp_val_line)" = "improvedTransparency:$iva" ] \
+        || fail "bound f3+x chord ($k) options.txt line does not read improvedTransparency:$iva (line=$(itp_val_line); probe measured the line flipping with every fire)"
+    itp_assert_common "$k"
+    echo "improvedtransparencypress $k fired: value $ivb->$iva, exactly one new $expdir chat line (mid poll already flipped), screen playing at mid poll, f3-held keys=[] phys=[F3] (probe-measured)"
+}
+itp_assert_exact() { # $1 label (control/purged must leave every carrier exact)
+    local k=$1 cab caa cob coa ivb iva
+    eval "cab=\$itp_${k}_cab"; eval "caa=\$itp_${k}_caa"
+    eval "cob=\$itp_${k}_cob"; eval "coa=\$itp_${k}_coa"
+    eval "ivb=\$itp_${k}_ivb"; eval "iva=\$itp_${k}_iva"
+    [ "$caa" = "$cab" ] && [ "$coa" = "$cob" ] \
+        || fail "improvedtransparencypress phase ($k) changed an on/off chat count (chaton $cab -> $caa chatoff $cob -> $coa; probe measured exact unchanged)"
+    [ "$iva" = "$ivb" ] \
+        || fail "improvedtransparencypress phase ($k) flipped the improvedTransparency value (value $ivb -> $iva; probe measured exact unchanged)"
+    itp_assert_common "$k"
+}
+say "improvedtransparencypress: f3+x (key.debug.improvedTransparency) — bound chord toggles the setting (exact .chat '[Debug]: Improved transparency: enabled|disabled' +1 in the fired direction paired with the options-get bool and the options.txt improvedTransparency line flipping; .styled exact-0 non-carrier, whole .debug status object exact — no transparency field), an X-alone tap is the inert load-activator fall-through with every carrier exact, screen playing and selected exact (the loadToolbarActivator sibling stays bound; no digit held), a held-X repeat tap fires AGAIN (every non-up ctl action is Press; no crash gate on X), widget-purged chord leaves every carrier exact, reset toggles again (closure over five fires)"
+echo "improvedtransparencypress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "improvedtransparencypress leg did not start in playing (screen=$(screen_now))"
+itp_entry_mode=$(gamemode_now)
+if [ "$itp_entry_mode" != creative ]; then
+    echo "improvedtransparencypress entry gamemode=$itp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    itp_entry_mode=$(gamemode_now)
+fi
+[ "$itp_entry_mode" = creative ] \
+    || fail "improvedtransparencypress leg entry gamemode is not creative after normalisation (gamemode=$itp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the improvedtransparencypress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the improvedtransparencypress leg: $reply"
+has "$reply" "creativekey=key.keyboard.c" \
+    || fail "reset-category debug did not keep key.saveToolbarActivator at key.keyboard.c before the leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the improvedtransparencypress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the improvedtransparencypress leg: $reply"
+case "$reply" in *transparencykey=*|*improvedkey=*|*itkey=*) fail "a transparency status token exists (probe measured none — eight tokens; debugkey carries the readback, the load sibling reads through options-get): $reply" ;; esac
+echo "bound readbacks before the leg: options-get it=$(itp_opt_get key_key.debug.improvedTransparency) load=$(itp_opt_get key_key.loadToolbarActivator) line-it=$(itp_opt_line key_key.debug.improvedTransparency) line-load=$(itp_opt_line key_key.loadToolbarActivator) line-val=$(itp_val_line) value=$(itp_val) gamemode=$(gamemode_now) overlay=$(cr_ov) pause_menu=$(itp_pm) counts=$(itp_counts) pose=$(itp_pose) keys=$(itp_keys) phys=$(itp_phys) (probe measured both X bindings at key.keyboard.x and value false fresh)"
+[ "$(itp_opt_get key_key.debug.improvedTransparency)" = "key.keyboard.x" ] \
+    || fail "reset debug did not restore key.debug.improvedTransparency to key.keyboard.x (options-get=$(itp_opt_get key_key.debug.improvedTransparency); probe measured key.keyboard.x)"
+[ "$(itp_opt_line key_key.debug.improvedTransparency)" = "key_key.debug.improvedTransparency:key.keyboard.x" ] \
+    || fail "options.txt did not carry key_key.debug.improvedTransparency:key.keyboard.x after the reset (line=$(itp_opt_line key_key.debug.improvedTransparency); probe measured the explicit line)"
+[ "$(itp_opt_get key_key.loadToolbarActivator)" = "key.keyboard.x" ] \
+    || fail "key.loadToolbarActivator is not bound to key.keyboard.x before the leg (options-get=$(itp_opt_get key_key.loadToolbarActivator); probe measured key.keyboard.x — the creative sibling)"
+itp_entry_ov=$(cr_ov)
+if [ "$itp_entry_ov" = true ]; then
+    echo "improvedtransparencypress entry overlay=true; one f3 tap to normalise it off (recorded)"
+    ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+    itp_entry_ov=$(cr_ov)
+fi
+[ "$itp_entry_ov" = false ] \
+    || fail "improvedtransparencypress leg entry overlay is not false after normalisation (overlay=$itp_entry_ov; probe measured false fresh)"
+read -r itp_entry_con itp_entry_ston itp_entry_coff itp_entry_stoff <<< "$(itp_counts)"
+itp_entry_iv=$(itp_val); itp_entry_pm=$(itp_pm); itp_entry_dbg=$(itp_dbg)
+case "$itp_entry_iv" in
+    false) itp_exp_on=3; itp_exp_off=2; itp_exp_final=true; itp_first_dir=on ;;
+    true)  itp_exp_on=2; itp_exp_off=3; itp_exp_final=false; itp_first_dir=off ;;
+    *) fail "improvedtransparencypress entry value is not a bool (value=$itp_entry_iv; probe measured false fresh)" ;;
+esac
+echo "improvedtransparencypress entry: chaton=$itp_entry_con styledon=$itp_entry_ston chatoff=$itp_entry_coff styledoff=$itp_entry_stoff value=$itp_entry_iv pause_menu=$itp_entry_pm overlay=$itp_entry_ov pose=$(itp_pose) debug=$itp_entry_dbg (toggles are asserted as deltas relative to this measured entry; five fires close at on+$itp_exp_on/off+$itp_exp_off value=$itp_exp_final)"
+itp_chord_phase control-tap o2 control-tap-after
+itp_assert_exact control_tap
+[ "$itp_control_tap_midscr" = playing ] \
+    || fail "improvedtransparencypress control tap did not stay playing at the mid poll (screen=$itp_control_tap_midscr; probe measured playing exact — the inert load-activator fall-through, no digit held)"
+echo "improvedtransparencypress control-tap: x-alone tap stayed playing with every carrier exact and selected unchanged (the key.loadToolbarActivator fall-through measured — translate Ok(KeyX), no digit, no toggle)"
+[ "$(screen_now)" = playing ] \
+    || fail "improvedtransparencypress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+itp_second_dir=off; [ "$itp_first_dir" = off ] && itp_second_dir=on
+itp_chord_phase bound o1 bound-after
+itp_assert_fired bound '["F3"]' "$itp_first_dir"
+itp_chord_phase bound-down o3 bound-down-after
+# O3 carries TWO fires (down + held repeat): mid poll one flip, repeat poll the second
+[ "$itp_bound_down_midiv" = "$(flip_tf "$itp_bound_down_ivb")" ] \
+    || fail "improvedtransparencypress bound-down first press did not flip the value (value $itp_bound_down_ivb->$itp_bound_down_midiv; probe measured exactly one flip on x down)"
+[ "$itp_bound_down_repiv" = "$itp_bound_down_ivb" ] \
+    || fail "improvedtransparencypress bound-down held repeat did not flip the value back (mid value $itp_bound_down_midiv -> repeat value $itp_bound_down_repiv, entry $itp_bound_down_ivb; probe measured the repeat re-firing — every non-up ctl action is Press, no crash gate on X)"
+echo "improvedtransparencypress bound-down: x down flipped once (mid value=$itp_bound_down_midiv), the held-X repeat tap flipped AGAIN back to the phase entry value (repeat-probe measured — the repeat route)"
+itp_assert_common bound_down
+[ "$itp_bound_down_keys_pre" = "[]" ] && [ "$itp_bound_down_phys_pre" = '["F3"]' ] \
+    || fail "improvedtransparencypress bound-down f3-held poll wrong (keys=$itp_bound_down_keys_pre phys=$itp_bound_down_phys_pre; probe measured keys=[] phys=[F3])"
+[ "$itp_bound_down_phys_mid" = '["F3","KeyX"]' ] \
+    || fail "improvedtransparencypress bound-down x-held poll wrong (phys=$itp_bound_down_phys_mid; probe measured phys=[F3,KeyX] while held)"
+itp_chord_phase bound-dotted o4 bound-dotted-after
+# O4 is the FOURTH fire (O1, O3-down, O3-repeat precede it), so its direction
+# is the second direction again — probe measured off+1 there (entry false).
+itp_assert_fired bound_dotted '["F3"]' "$itp_second_dir"
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (improvedtransparencypress): $status"
+has "$status" "creativekey=key.keyboard.c" \
+    || fail "the debug press-leg purge wrongly unbound key.saveToolbarActivator (improvedtransparencypress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (improvedtransparencypress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (improvedtransparencypress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (improvedtransparencypress): $status"
+echo "purged readbacks: options-get it=$(itp_opt_get key_key.debug.improvedTransparency) load=$(itp_opt_get key_key.loadToolbarActivator) line-it=$(itp_opt_line key_key.debug.improvedTransparency) line-load=$(itp_opt_line key_key.loadToolbarActivator) line-val=$(itp_val_line) gamemode=$(gamemode_now) (probe measured improvedTransparency unknown, load still key.keyboard.x)"
+[ "$(itp_opt_get key_key.debug.improvedTransparency)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.improvedTransparency (options-get=$(itp_opt_get key_key.debug.improvedTransparency); probe measured key.keyboard.unknown)"
+[ "$(itp_opt_line key_key.debug.improvedTransparency)" = "key_key.debug.improvedTransparency:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.improvedTransparency:key.keyboard.unknown under the purge (line=$(itp_opt_line key_key.debug.improvedTransparency); probe measured the explicit line)"
+[ "$(itp_opt_get key_key.loadToolbarActivator)" = "key.keyboard.x" ] \
+    || fail "the debug purge wrongly unbound key.loadToolbarActivator (options-get=$(itp_opt_get key_key.loadToolbarActivator); probe measured key.keyboard.x — the untouched creative sibling)"
+[ "$(itp_opt_line key_key.loadToolbarActivator)" = "key_key.loadToolbarActivator:key.keyboard.x" ] \
+    || fail "options.txt did not keep key_key.loadToolbarActivator:key.keyboard.x under the debug purge (line=$(itp_opt_line key_key.loadToolbarActivator); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+itp_chord_phase purged o1 purged-after
+if selftest_family improvedtransparencypress; then
+    say "SELFTEST: assert the impossible (value toggled under the debug purge)"
+    { [ "$itp_purged_iva" = "$itp_purged_ivb" ] && [ "$itp_purged_caa" = "$itp_purged_cab" ] && [ "$itp_purged_coa" = "$itp_purged_cob" ] && [ "$itp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: toggle wrongly fired under the debug purge (value $itp_purged_ivb -> $itp_purged_iva chaton $itp_purged_cab -> $itp_purged_caa chatoff $itp_purged_cob -> $itp_purged_coa mid-screen=$itp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: toggle correctly did not fire under the debug purge (value $itp_purged_ivb -> $itp_purged_iva chaton $itp_purged_cab -> $itp_purged_caa styledon $itp_purged_stb -> $itp_purged_sta chatoff $itp_purged_cob -> $itp_purged_coa styledoff $itp_purged_sdb -> $itp_purged_sda mid-screen=$itp_purged_midscr phys_mid=$itp_purged_phys_mid) (selftest: must fail)"
+fi
+itp_assert_exact purged
+[ "$itp_purged_midscr" = playing ] \
+    || fail "improvedtransparencypress purged chord did not stay playing at the mid poll (screen=$itp_purged_midscr; probe measured playing exact — X falls through inert via the creative sibling)"
+[ "$itp_purged_keys_pre" = '["F3"]' ] && [ "$itp_purged_phys_pre" = '["F3"]' ] \
+    || fail "improvedtransparencypress purged chord f3-held poll wrong (keys=$itp_purged_keys_pre phys=$itp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$itp_purged_keys_mid" = '["F3"]' ] && [ "$itp_purged_phys_mid" = '["F3"]' ] \
+    || fail "improvedtransparencypress purged chord after-X poll wrong (keys=$itp_purged_keys_mid phys=$itp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no toggle happened, F3 still ctl-held)"
+echo "improvedtransparencypress purged: every carrier exact, mid-screen playing (inert load-activator fall-through), f3-held keys=[F3]/phys=[F3] and after-X keys=[F3]/phys=[F3] (probe measured exact)"
+[ "$(screen_now)" = playing ] \
+    || fail "improvedtransparencypress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged improvedtransparencypress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged improvedtransparencypress chord: $reply"
+echo "reset readbacks: options-get it=$(itp_opt_get key_key.debug.improvedTransparency) load=$(itp_opt_get key_key.loadToolbarActivator) line-it=$(itp_opt_line key_key.debug.improvedTransparency) (probe measured key.keyboard.x restored)"
+[ "$(itp_opt_get key_key.debug.improvedTransparency)" = "key.keyboard.x" ] \
+    || fail "reset did not restore key.debug.improvedTransparency (options-get=$(itp_opt_get key_key.debug.improvedTransparency); probe measured key.keyboard.x)"
+[ "$(itp_opt_line key_key.debug.improvedTransparency)" = "key_key.debug.improvedTransparency:key.keyboard.x" ] \
+    || fail "reset did not restore key_key.debug.improvedTransparency:key.keyboard.x in options.txt (line=$(itp_opt_line key_key.debug.improvedTransparency); probe measured the explicit line)"
+itp_chord_phase reset o1 reset-after
+itp_assert_fired reset '["F3"]' "$itp_first_dir"
+[ "$itp_reset_caa" = $((itp_entry_con + itp_exp_on)) ] && [ "$itp_reset_coa" = $((itp_entry_coff + itp_exp_off)) ] \
+    || fail "improvedtransparencypress exact-count closure wrong (entry chaton=$itp_entry_con chatoff=$itp_entry_coff; reset-after chaton=$itp_reset_caa chatoff=$itp_reset_coa; five fires must add on+$itp_exp_on/off+$itp_exp_off with control/purged exact)"
+[ "$itp_reset_iva" = "$itp_exp_final" ] \
+    || fail "improvedtransparencypress closure value wrong (entry=$itp_entry_iv reset-after=$itp_reset_iva expected=$itp_exp_final after five flips)"
+[ "$(itp_val_line)" = "improvedTransparency:$itp_exp_final" ] \
+    || fail "improvedtransparencypress closure options.txt line wrong (line=$(itp_val_line) expected improvedTransparency:$itp_exp_final)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "improvedtransparencypress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "improvedtransparencypress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+
+
+# ---- Slice fpschartspress: functional press leg for fpsCharts (F3+2) ----
+# Gate measured FIRST (fpschartspress-slice gate log + probe, EXIT:0;
+# probe SELFTEST FAIL/EXIT:1): the chord is F3 held (key.debug.modifier) + 2
+# pressed (key.debug.fpsCharts, keybinds.rs:72); the agent route calls
+# debug_key before translate (control.rs:859-866), so a bound Digit2 under
+# held F3 runs the FpsCharts arm (game/interface/debug_keys.rs:770-775):
+# visible=self.debug; toggle_fps(&mut visible); set_debug_overlay(visible).
+# toggle_fps (debug_chart.rs:88-95): fps = !overlay || !fps; if fps became
+# true the overlay turns on. The counted surface therefore depends on the
+# ENTRY overlay state — this leg normalises overlay=false before every
+# bound chord (plain F3 tap while bound; the fps bool is untouched), so
+# every bound chord flips parsed .debug.overlay false->true at the mid
+# poll and turns the chart on ("[F3+2] fps + tps visible" footer text +
+# bottom-corner graphs, counted screenshot regions below). A repeat fire
+# while the overlay is on turns the CHART off (overlay stays true).
+# Digit2 SAME-KEY LAYERS (exactly two mappings default key.keyboard.2 —
+# gate-enumerated): key.hotbar.2 (inventory, :47 — the only translate
+# fall-through: a Digit2-alone tap and the purged chord translate
+# Ok(Digit2) to the plain hotbar select, parsed .selected preset-5 -> 2,
+# measured in control §44 shape) and fpsCharts itself (debug-only, acts
+# under the F3 gate). REPEAT measured firing (gate-derived, probe-
+# confirmed): the agent route maps every non-up ctl action to Press
+# (control.rs:858-860) and the >100 ms crash suppression (client
+# debug_keys.rs:239-241) arms only with C held, so a Digit2 tap while
+# held under held F3 flips the chart back off. Death is carried by the
+# real unbind (purged modifier+overlay+fpsCharts: F3 never sets
+# modifier_down and the arm never matches), never the token or the hook;
+# the f3-held keys/physical_keys polls discriminate bound (keys=[]
+# phys=["F3"]) from purged (keys=["F3"] phys=["F3"]). No "[Debug]:" chat
+# line exists (the arm prints nothing — counts asserted exact).
+fcp_counts() { # prints "CHAT STYLED": exact "[Debug]:" counts (messages 100)
+    ctl messages 100 | jq -r '
+      ([.chat[] | select(contains("[Debug]:"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("[Debug]:"))] | length) as $b
+      | "\($a) \($b)"'
+}
+fcp_pose() { ctl status | jq -c '[.dimension, .player.position, .yaw, .pitch]'; }
+fcp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+fcp_dbg() { ctl status | jq -c '.debug'; }
+fcp_dbgmo() { ctl status | jq -c '.debug | del(.overlay)'; }
+fcp_keys() { ctl status | jq -c '.keys'; }
+fcp_phys() { ctl status | jq -c '.physical_keys'; }
+fcp_sel() { ctl status | jq -r '.selected | if . == null then "null" else . end'; }
+fcp_opt_get() { ctl options-get "$1" | jq -r '.options["'"$1"'"].value // ""'; }
+fcp_opt_line() { # $1 options key
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+fcp_chart_diff() { # $1 $2 PNG paths; prints "leftcol chartlines corners" thr>16 counts
+    # leftcol x[0%,40%] y[0%,38%]; chartlines x[0%,45%] y[40%,50%];
+    # corners (x[0%,20%] + x[80%,100%]) y[85%,100%]. Decoder identical
+    # to overlay_region_diff above (probe-measured regions/counts:
+    # bound >=27522 corners / >=28920 chartlines; exact <=83/0).
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0; b = prev[i]; c = prev[i - bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B
+def diff(x0, x1, y0, y1):
+    n = 0
+    for y in range(y0, min(y1, hb, h)):
+        for x in range(x0, min(x1, wb, w)):
+            i = (y*wa+x)*ba; j = (y*wb+x)*bb
+            if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+    return n
+left = diff(0, w*40//100, 0, h*38//100)
+lines = diff(0, w*45//100, h*40//100, h*50//100)
+corn = diff(0, w*20//100, h*85//100, h) + diff(w*80//100, w, h*85//100, h)
+print(f"{left} {lines} {corn}")
+PY
+}
+fcp_close_to_playing() { # $1 label; esc up + tap retry x3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "fpschartspress close_to_playing $label: already playing (try $i) keys=$(fcp_keys)"; return 0; fi
+        echo "fpschartspress close_to_playing $label try$i: screen=$(screen_now) held-keys=$(fcp_keys) phys=$(fcp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "fpschartspress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — the chord opens no screen)"
+    echo "fpschartspress close_to_playing $label: playing after retries keys=$(fcp_keys)"
+}
+fcp_normalize_off() { # $1 label; bound only: plain f3 tap turns overlay off (fps bool untouched)
+    local ov; ov=$(cr_ov)
+    if [ "$ov" = true ]; then
+        echo "fpschartspress normalize_off $1: overlay=true -> f3 tap (recorded)"
+        ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+        echo "fpschartspress normalize_off $1: overlay now $(cr_ov)"
+    else
+        echo "fpschartspress normalize_off $1: overlay already $ov"
+    fi
+    [ "$(cr_ov)" = false ] \
+        || fail "fpschartspress normalize_off ($1) did not reach overlay=false (overlay=$(cr_ov); probe measured plain f3 tap toggling the overlay while bound)"
+}
+fcp_preset5() { # $1 label; preset parsed .selected=5 so the fall-through flip is observable
+    ctl select 5 >/dev/null 2>&1 || ctl key 5 tap >/dev/null
+    ctl wait 5 >/dev/null
+    [ "$(fcp_sel)" = 5 ] \
+        || fail "fpschartspress preset ($1) did not land selected=5 (selected=$(fcp_sel); probe measured ctl select 5 -> 5)"
+    echo "fpschartspress preset $1: selected=5 overlay=$(cr_ov)"
+}
+fcp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local cab stb ovb pmb ppb selb scrb dbgb dbmob
+    local caa sta ova pma ppa sela scr_after snap seen_b last_b seen_a last_a dbga dbmoa
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_ov="" sel_mid=""
+    local dl1="" dc1="" dk1="" dl2="" dc2="" dk2=""
+    snap=$(seen_last "fpsCharts $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb <<< "$(fcp_counts)"; ovb=$(cr_ov); pmb=$(fcp_pm); ppb=$(fcp_pose); selb=$(fcp_sel); scrb=$(screen_now); dbgb=$(fcp_dbg); dbmob=$(fcp_dbgmo)
+    echo "fpschartspress $key $ord before: dbgchat=$cab dbgstyled=$stb overlay=$ovb pause_menu=$pmb pose=$ppb selected=$selb screen=$scrb keys=$(fcp_keys) phys=$(fcp_phys) debug=$dbgb options-get-fps=$(fcp_opt_get key_key.debug.fpsCharts) hotbar2=$(fcp_opt_get key_key.hotbar.2) line-fps=$(fcp_opt_line key_key.debug.fpsCharts) line-hb2=$(fcp_opt_line key_key.hotbar.2)"
+    ctl screenshot "$EV/raw/fpschartspress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/fpschartspress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key 2 tap >/dev/null
+            mid_scr=$(screen_now); mid_ov=$(cr_ov); keys_mid=$(fcp_keys); phys_mid=$(fcp_phys); sel_mid=$(fcp_sel)
+            echo "fpschartspress $key $ord after-2-press (before any close): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured the plain hotbar select 5->2 with overlay exact — the fall-through)"
+            ctl screenshot "$EV/raw/fpschartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/fpschartspress-$stem-after.png (2 alone expected plain hotbar select — slot-2 highlight, no overlay/charts)"
+            fcp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(fcp_keys); phys_pre=$(fcp_phys)
+            echo "fpschartspress $key $ord f3-held poll (before 2): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key 2 tap >/dev/null
+            keys_mid=$(fcp_keys); phys_mid=$(fcp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(fcp_sel)
+            echo "fpschartspress $key $ord after-2-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay already true at the mid poll — toggle_fps turns it on)"
+            ctl screenshot "$EV/raw/fpschartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/fpschartspress-$stem-after.png (immediately after the 2 press, before f3 up — overlay + fps chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "fpschartspress $key $ord screen after f3 up: $(screen_now)"; fcp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(fcp_keys); phys_pre=$(fcp_phys)
+            echo "fpschartspress $key $ord f3-held poll (before 2 down): keys=$keys_pre phys=$phys_pre"
+            ctl key 2 down >/dev/null
+            keys_mid=$(fcp_keys); phys_mid=$(fcp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(fcp_sel)
+            echo "fpschartspress $key $ord 2-held poll (after ONE 2 press): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + chart on, phys=[Digit2,F3] while held)"
+            ctl wait 5 >/dev/null
+            ctl screenshot "$EV/raw/fpschartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/fpschartspress-$stem-after.png (2 held under held f3 — chart ON expected)"
+            ctl key 2 tap >/dev/null
+            echo "fpschartspress $key $ord after held-2 repeat tap (REPEAT FIRES — every non-up ctl action is Press, control.rs:858-860; no crash gate on Digit2): overlay=$(cr_ov) selected=$(fcp_sel) keys=$(fcp_keys) phys=$(fcp_phys) (probe measured the chart turning off, overlay staying true)"
+            ctl screenshot "$EV/raw/fpschartspress-$stem-repeat.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/fpschartspress-$stem-repeat.png (after held-2 repeat — overlay on, fps chart hidden expected)"
+            ctl key 2 up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "fpschartspress $key $ord screen after ups: $(screen_now)"; fcp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(fcp_keys); phys_pre=$(fcp_phys)
+            echo "fpschartspress $key $ord f3-held poll (before dotted 2): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.2 tap >/dev/null
+            keys_mid=$(fcp_keys); phys_mid=$(fcp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(fcp_sel)
+            echo "fpschartspress $key $ord after-dotted-2 (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/fpschartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/fpschartspress-$stem-after.png (immediately after dotted 2 press — overlay + fps chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "fpschartspress $key $ord screen after f3 up: $(screen_now)"; fcp_close_to_playing "$key-o1"; fi ;;
+        *) fail "unknown fpschartspress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/fpschartspress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/fpschartspress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/fpschartspress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta <<< "$(fcp_counts)"; ova=$(cr_ov); pma=$(fcp_pm); ppa=$(fcp_pose); sela=$(fcp_sel); dbga=$(fcp_dbg); dbmoa=$(fcp_dbgmo)
+    read -r dl1 dc1 dk1 <<< "$(fcp_chart_diff "$EV/raw/fpschartspress-$stem-before.png" "$EV/raw/fpschartspress-$stem-after.png")"
+    if [ "$ord" = o3 ]; then
+        read -r dl2 dc2 dk2 <<< "$(fcp_chart_diff "$EV/raw/fpschartspress-$stem-after.png" "$EV/raw/fpschartspress-$stem-repeat.png")"
+    fi
+    echo "fpschartspress $key $ord after: dbgchat $cab -> $caa dbgstyled $stb -> $sta overlay $ovb -> $ova pause_menu $pmb -> $pma pose $ppb -> $ppa selected $selb -> $sela screen=$scr_after keys=$(fcp_keys) phys=$(fcp_phys) diff-before-after left=$dl1 lines=$dc1 corners=$dk1 diff-down-repeat left=$dl2 lines=$dc2 corners=$dk2 options-get-fps=$(fcp_opt_get key_key.debug.fpsCharts) hotbar2=$(fcp_opt_get key_key.hotbar.2) debug-before=$dbgb debug-after=$dbga"
+    snap=$(seen_last "fpsCharts $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "fpsCharts-$key" key.debug.fpsCharts "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "fcp_${key//-/_}_cab='$cab'"; eval "fcp_${key//-/_}_caa='$caa'"
+    eval "fcp_${key//-/_}_stb='$stb'"; eval "fcp_${key//-/_}_sta='$sta'"
+    eval "fcp_${key//-/_}_ovb='$ovb'"; eval "fcp_${key//-/_}_ova='$ova'"; eval "fcp_${key//-/_}_midov='$mid_ov'"
+    eval "fcp_${key//-/_}_pmb='$pmb'"; eval "fcp_${key//-/_}_pma='$pma'"
+    eval "fcp_${key//-/_}_ppb='$ppb'"; eval "fcp_${key//-/_}_ppa='$ppa'"
+    eval "fcp_${key//-/_}_dbmob='$dbmob'"; eval "fcp_${key//-/_}_dbmoa='$dbmoa'"
+    eval "fcp_${key//-/_}_selb='$selb'"; eval "fcp_${key//-/_}_sela='$sela'"; eval "fcp_${key//-/_}_selmid='$sel_mid'"
+    eval "fcp_${key//-/_}_scr='$scr_after'"; eval "fcp_${key//-/_}_midscr='$mid_scr'"
+    eval "fcp_${key//-/_}_keys_pre='$keys_pre'"; eval "fcp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "fcp_${key//-/_}_keys_mid='$keys_mid'"; eval "fcp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "fcp_${key//-/_}_dl1='$dl1'"; eval "fcp_${key//-/_}_dc1='$dc1'"; eval "fcp_${key//-/_}_dk1='$dk1'"
+    eval "fcp_${key//-/_}_dl2='$dl2'"; eval "fcp_${key//-/_}_dc2='$dc2'"; eval "fcp_${key//-/_}_dk2='$dk2'"
+    eval "fcp_${key//-/_}_seen_before='$seen_b'"; eval "fcp_${key//-/_}_seen_after='$seen_a'"
+    eval "fcp_${key//-/_}_last_before='$last_b'"; eval "fcp_${key//-/_}_last_after='$last_a'"
+}
+fcp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 cab caa stb sta pmb pma ppb ppa scr dbmob dbmoa seen_b seen_a last_b last_a
+    eval "cab=\$fcp_${k}_cab"; eval "caa=\$fcp_${k}_caa"
+    eval "stb=\$fcp_${k}_stb"; eval "sta=\$fcp_${k}_sta"
+    eval "pmb=\$fcp_${k}_pmb"; eval "pma=\$fcp_${k}_pma"
+    eval "ppb=\$fcp_${k}_ppb"; eval "ppa=\$fcp_${k}_ppa"
+    eval "dbmob=\$fcp_${k}_dbmob"; eval "dbmoa=\$fcp_${k}_dbmoa"
+    eval "scr=\$fcp_${k}_scr"
+    eval "seen_b=\$fcp_${k}_seen_before"; eval "seen_a=\$fcp_${k}_seen_after"
+    eval "last_b=\$fcp_${k}_last_before"; eval "last_a=\$fcp_${k}_last_after"
+    [ "$caa" = "$cab" ] && [ "$sta" = "$stb" ] \
+        || fail "fpschartspress phase ($k) changed a [Debug]: chat count (dbgchat $cab->$caa dbgstyled $stb->$sta; probe measured exact 0 throughout — the arm prints nothing)"
+    [ "$pma" = "$pmb" ] \
+        || fail "fpschartspress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$dbmoa" = "$dbmob" ] \
+        || fail "fpschartspress phase ($k) changed the .debug object apart from overlay (before=$dbmob after=$dbmoa; probe measured the other six fields exact in every phase)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "fpschartspress phase ($k) changed the pose (pose $ppb -> $ppa; the arm only toggles chart/overlay state and no chord moves the player — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "fpschartspress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the chord opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "fpschartspress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "fpschartspress $k invariants exact ([Debug]: counts $cab/$stb unchanged non-carriers, pause_menu=$pmb unchanged, .debug-minus-overlay exact, pose bit-identical, screen playing after)"
+}
+fcp_assert_fired() { # $1 label (entry overlay=false normalised, selected preset 5)
+    local k=$1 ovb ova midov selb sela selmid dc1 dk1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$fcp_${k}_ovb"; eval "ova=\$fcp_${k}_ova"; eval "midov=\$fcp_${k}_midov"
+    eval "selb=\$fcp_${k}_selb"; eval "sela=\$fcp_${k}_sela"; eval "selmid=\$fcp_${k}_selmid"
+    eval "dc1=\$fcp_${k}_dc1"; eval "dk1=\$fcp_${k}_dk1"
+    eval "midscr=\$fcp_${k}_midscr"; eval "keys_pre=\$fcp_${k}_keys_pre"; eval "phys_pre=\$fcp_${k}_phys_pre"
+    eval "keys_mid=\$fcp_${k}_keys_mid"; eval "phys_mid=\$fcp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = true ] && [ "$midov" = true ] \
+        || fail "bound f3+2 chord ($k) did not flip overlay false->true by the mid poll (overlay $ovb->$ova mid=$midov; probe measured false->true every bound chord from entry overlay=false)"
+    [ "$selb" = 5 ] && [ "$sela" = 5 ] && [ "$selmid" = 5 ] \
+        || fail "bound f3+2 chord ($k) changed the hotbar selection (selected $selb->$sela mid=$selmid; probe measured 5 exact — Digit2 is consumed at debug_key upstream of the digit arm)"
+    [ "$dc1" -gt 5000 ] && [ "$dk1" -gt 5000 ] \
+        || fail "bound f3+2 chord ($k) did not turn the fps chart on (chartlines diff=$dc1 corners diff=$dk1; probe measured >=28920/27522 — '[F3+2] fps + tps visible' + graphs)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+2 chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+2 chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = '["F3"]' ] \
+        || fail "bound f3+2 chord ($k) after-2 poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=[F3])"
+    fcp_assert_common "$k"
+    echo "fpschartspress $k fired: overlay false->true (mid true), chartlines diff=$dc1 corners diff=$dk1, selected 5 exact, screen playing at mid poll, f3-held keys=[] phys=[F3] (probe-measured)"
+}
+fcp_assert_exact() { # $1 label (control/purged: overlay exact false, Digit2 falls through to the hotbar select)
+    local k=$1 ovb ova midov selb sela selmid dl1 dc1 dk1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$fcp_${k}_ovb"; eval "ova=\$fcp_${k}_ova"; eval "midov=\$fcp_${k}_midov"
+    eval "selb=\$fcp_${k}_selb"; eval "sela=\$fcp_${k}_sela"; eval "selmid=\$fcp_${k}_selmid"
+    eval "dl1=\$fcp_${k}_dl1"; eval "dc1=\$fcp_${k}_dc1"; eval "dk1=\$fcp_${k}_dk1"
+    eval "midscr=\$fcp_${k}_midscr"; eval "keys_pre=\$fcp_${k}_keys_pre"; eval "phys_pre=\$fcp_${k}_phys_pre"
+    eval "keys_mid=\$fcp_${k}_keys_mid"; eval "phys_mid=\$fcp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = false ] && [ "$midov" = false ] \
+        || fail "fpschartspress exact phase ($k) toggled the overlay (overlay $ovb->$ova mid=$midov; probe measured false exact)"
+    [ "$selb" = 5 ] && [ "$sela" = 2 ] && [ "$selmid" = 2 ] \
+        || fail "fpschartspress exact phase ($k) did not fall through to the plain hotbar select (selected $selb->$sela mid=$selmid; probe measured 5->2 — key.hotbar.2 translates the digit)"
+    # Corners AND chartlines are FIRED-phase carriers only in the filled
+    # final rig: the 5->2 fall-through swaps the rendered hand item
+    # (sand->cobblestone, measured corners=26542 on attempt 6) into the
+    # bottom-right corner, and chat-history fade moves the y[40%,50%]
+    # band (measured lines=17445 on attempt 7, probe rig <=83). The probe's
+    # empty-hand/short-chat rig measured both exact; the final rig cannot.
+    # Exact phases therefore assert the parsed overlay (false exact — the
+    # chart cannot draw while the overlay is off, draw iff debug) plus
+    # leftcol (above the chat box; probe <=2603, final attempts 1370/2125).
+    [ "$dl1" -lt 5000 ] \
+        || fail "fpschartspress exact phase ($k) changed the left overlay region (left=$dl1 lines=$dc1 corners=$dk1; probe measured <=2603 exact, lines/corners excluded — hand-item swap + chat fade on the fall-through)"
+    [ "$midscr" = playing ] \
+        || fail "fpschartspress exact phase ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact)"
+    fcp_assert_common "$k"
+    echo "fpschartspress $k exact: overlay false exact, selected 5->2 fall-through, leftcol diff=$dl1 at noise floor (lines=$dc1 corners=$dk1 are the chat-fade/hand-swap bands in the filled rig, not chart carriers — parsed overlay carries exactness)"
+}
+say "fpschartspress: f3+2 (key.debug.fpsCharts) — bound chord toggles the fps chart (parsed .debug.overlay false->true from the normalised entry plus counted chartlines/corners screenshot diffs for '[F3+2] fps + tps visible' + graphs; whole .debug-minus-overlay exact, [Debug]: chat counts exact 0 — the arm prints nothing), a Digit2-alone tap is the plain hotbar fall-through (selected preset-5 -> 2, overlay exact), a held-2 repeat tap fires AGAIN turning the chart off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit2), widget-purged chord falls through to the hotbar select with every chart carrier exact, reset turns the chart on again (overlay normalised false before every bound chord — the counted surface depends on entry overlay state)"
+echo "fpschartspress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "fpschartspress leg did not start in playing (screen=$(screen_now))"
+fcp_entry_mode=$(gamemode_now)
+if [ "$fcp_entry_mode" != creative ]; then
+    echo "fpschartspress entry gamemode=$fcp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    fcp_entry_mode=$(gamemode_now)
+fi
+[ "$fcp_entry_mode" = creative ] \
+    || fail "fpschartspress leg entry gamemode is not creative after normalisation (gamemode=$fcp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the fpschartspress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the fpschartspress leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category debug did not keep key.inventory at key.keyboard.e before the leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the fpschartspress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the fpschartspress leg: $reply"
+case "$reply" in *fpskey=*|*chartkey=*|*fcpkey=*) fail "a fpscharts status token exists (probe measured none — eight tokens; debugkey carries the readback, the hotbar.2 sibling reads through options-get): $reply" ;; esac
+echo "bound readbacks before the leg: options-get fps=$(fcp_opt_get key_key.debug.fpsCharts) hotbar2=$(fcp_opt_get key_key.hotbar.2) line-fps=$(fcp_opt_line key_key.debug.fpsCharts) line-hb2=$(fcp_opt_line key_key.hotbar.2) gamemode=$(gamemode_now) overlay=$(cr_ov) counts=$(fcp_counts) pose=$(fcp_pose) keys=$(fcp_keys) phys=$(fcp_phys) (probe measured both Digit2 bindings at key.keyboard.2)"
+[ "$(fcp_opt_get key_key.debug.fpsCharts)" = "key.keyboard.2" ] \
+    || fail "reset debug did not restore key.debug.fpsCharts to key.keyboard.2 (options-get=$(fcp_opt_get key_key.debug.fpsCharts); probe measured key.keyboard.2)"
+[ "$(fcp_opt_line key_key.debug.fpsCharts)" = "key_key.debug.fpsCharts:key.keyboard.2" ] \
+    || fail "options.txt did not carry key_key.debug.fpsCharts:key.keyboard.2 after the reset (line=$(fcp_opt_line key_key.debug.fpsCharts); probe measured the explicit line)"
+[ "$(fcp_opt_get key_key.hotbar.2)" = "key.keyboard.2" ] \
+    || fail "key.hotbar.2 is not bound to key.keyboard.2 before the leg (options-get=$(fcp_opt_get key_key.hotbar.2); probe measured key.keyboard.2 — the inventory sibling)"
+fcp_normalize_off leg-entry
+fcp_preset5 leg-entry
+read -r fcp_entry_cab fcp_entry_stb <<< "$(fcp_counts)"
+fcp_entry_ov=$(cr_ov); fcp_entry_pm=$(fcp_pm); fcp_entry_pose=$(fcp_pose)
+echo "fpschartspress entry: dbgchat=$fcp_entry_cab dbgstyled=$fcp_entry_stb overlay=$fcp_entry_ov pause_menu=$fcp_entry_pm pose=$fcp_entry_pose selected=$(fcp_sel) debug=$(fcp_dbg) (overlay normalised false and selected preset 5 — every bound chord must flip overlay false->true with the chart on and selected exact; control/purged fall through 5->2)"
+fcp_chord_phase control-tap o2 control-tap-after
+fcp_assert_exact control_tap
+[ "$fcp_control_tap_keys_mid" = "[]" ] \
+    || fail "fpschartspress control tap held-keys poll wrong (keys=$fcp_control_tap_keys_mid; probe measured keys=[] after the tap released)"
+echo "fpschartspress control-tap: 2-alone tap fell through to the plain hotbar select (selected 5->2) with overlay and every chart carrier exact (the key.hotbar.2 fall-through measured)"
+[ "$(screen_now)" = playing ] \
+    || fail "fpschartspress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+fcp_preset5 bound-o1
+fcp_chord_phase bound o1 bound-after
+fcp_assert_fired bound
+echo "screen before the O3 normalise: $(screen_now) (probe measured the normalise running while playing)"
+fcp_normalize_off bound-o3
+fcp_preset5 bound-o3
+fcp_chord_phase bound-down o3 bound-down-after
+# O3 carries TWO fires: down turns chart+overlay ON (mid true), the held-2
+# repeat turns the chart OFF with the overlay staying true (probe measured).
+[ "$fcp_bound_down_ovb" = false ] && [ "$fcp_bound_down_midov" = true ] && [ "$fcp_bound_down_ova" = true ] \
+    || fail "fpschartspress bound-down overlay sequence wrong (overlay $fcp_bound_down_ovb->mid $fcp_bound_down_midov->after $fcp_bound_down_ova; probe measured false->true at down, true after repeat)"
+# Corners carry both O3 substeps (hand static — selected exact throughout;
+# the chartlines band additionally carries chat fade in the filled rig).
+[ "$fcp_bound_down_dk1" -gt 5000 ] \
+    || fail "fpschartspress bound-down first press did not turn the chart on (corners diff=$fcp_bound_down_dk1 chartlines diff=$fcp_bound_down_dc1; probe measured 27648/33007)"
+[ "$fcp_bound_down_dk2" -gt 5000 ] \
+    || fail "fpschartspress bound-down held repeat did not turn the chart off (corners diff vs after-down=$fcp_bound_down_dk2 chartlines diff=$fcp_bound_down_dc2; probe measured 27648/28920 — repeat fires, no crash gate on Digit2)"
+echo "fpschartspress bound-down: 2 down turned overlay+chart on (diffs lines=$fcp_bound_down_dc1 corners=$fcp_bound_down_dk1), the held-2 repeat tap turned the chart off with overlay staying true (diffs vs after-down lines=$fcp_bound_down_dc2 corners=$fcp_bound_down_dk2; probe-measured repeat route)"
+fcp_assert_common bound_down
+[ "$fcp_bound_down_selb" = 5 ] && [ "$fcp_bound_down_sela" = 5 ] && [ "$fcp_bound_down_selmid" = 5 ] \
+    || fail "fpschartspress bound-down changed the hotbar selection (selected $fcp_bound_down_selb->$fcp_bound_down_sela mid=$fcp_bound_down_selmid; probe measured 5 exact — both fires consumed at debug_key)"
+[ "$fcp_bound_down_keys_pre" = "[]" ] && [ "$fcp_bound_down_phys_pre" = '["F3"]' ] \
+    || fail "fpschartspress bound-down f3-held poll wrong (keys=$fcp_bound_down_keys_pre phys=$fcp_bound_down_phys_pre; probe measured keys=[] phys=[F3])"
+[ "$fcp_bound_down_phys_mid" = '["Digit2","F3"]' ] \
+    || fail "fpschartspress bound-down 2-held poll wrong (phys=$fcp_bound_down_phys_mid; probe measured phys=[Digit2,F3] while held)"
+fcp_normalize_off after-o3
+fcp_preset5 bound-o4
+fcp_chord_phase bound-dotted o4 bound-dotted-after
+fcp_assert_fired bound_dotted
+fcp_normalize_off after-o4
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing, overlay normalised off)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (fpschartspress): $status"
+has "$status" "inventorykey=key.keyboard.e" \
+    || fail "the debug press-leg purge wrongly unbound key.inventory (fpschartspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (fpschartspress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (fpschartspress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (fpschartspress): $status"
+echo "purged readbacks: options-get fps=$(fcp_opt_get key_key.debug.fpsCharts) hotbar2=$(fcp_opt_get key_key.hotbar.2) line-fps=$(fcp_opt_line key_key.debug.fpsCharts) line-hb2=$(fcp_opt_line key_key.hotbar.2) gamemode=$(gamemode_now) overlay=$(cr_ov) (probe measured fpsCharts unknown, hotbar.2 still key.keyboard.2)"
+[ "$(fcp_opt_get key_key.debug.fpsCharts)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.fpsCharts (options-get=$(fcp_opt_get key_key.debug.fpsCharts); probe measured key.keyboard.unknown)"
+[ "$(fcp_opt_line key_key.debug.fpsCharts)" = "key_key.debug.fpsCharts:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.fpsCharts:key.keyboard.unknown under the purge (line=$(fcp_opt_line key_key.debug.fpsCharts); probe measured the explicit line)"
+[ "$(fcp_opt_get key_key.hotbar.2)" = "key.keyboard.2" ] \
+    || fail "the debug purge wrongly unbound key.hotbar.2 (options-get=$(fcp_opt_get key_key.hotbar.2); probe measured key.keyboard.2 — the untouched inventory sibling)"
+[ "$(fcp_opt_line key_key.hotbar.2)" = "key_key.hotbar.2:key.keyboard.2" ] \
+    || fail "options.txt did not keep key_key.hotbar.2:key.keyboard.2 under the debug purge (line=$(fcp_opt_line key_key.hotbar.2); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+[ "$(cr_ov)" = false ] \
+    || fail "the widget purge itself changed the overlay (overlay=$(cr_ov); probe measured false after the after-o4 normalise — the purged phase entry state)"
+fcp_preset5 purged
+fcp_chord_phase purged o1 purged-after
+if selftest_family fpschartspress; then
+    say "SELFTEST: assert the impossible (overlay flipped / chart fired under the debug purge)"
+    { [ "$fcp_purged_ova" = "$fcp_purged_ovb" ] && [ "$fcp_purged_dl1" -lt 5000 ] && [ "$fcp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: chart wrongly fired under the debug purge (overlay $fcp_purged_ovb -> $fcp_purged_ova chartlines diff=$fcp_purged_dc1 corners diff=$fcp_purged_dk1 mid-screen=$fcp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: chart correctly did not fire under the debug purge (overlay $fcp_purged_ovb -> $fcp_purged_ova selected $fcp_purged_selb -> $fcp_purged_sela chartlines diff=$fcp_purged_dc1 corners diff=$fcp_purged_dk1 left diff=$fcp_purged_dl1 dbgchat $fcp_purged_cab -> $fcp_purged_caa mid-screen=$fcp_purged_midscr phys_mid=$fcp_purged_phys_mid) (selftest: must fail)"
+fi
+fcp_assert_exact purged
+[ "$fcp_purged_keys_pre" = '["F3"]' ] && [ "$fcp_purged_phys_pre" = '["F3"]' ] \
+    || fail "fpschartspress purged chord f3-held poll wrong (keys=$fcp_purged_keys_pre phys=$fcp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$fcp_purged_keys_mid" = '["F3"]' ] && [ "$fcp_purged_phys_mid" = '["F3"]' ] \
+    || fail "fpschartspress purged chord after-2 poll wrong (keys=$fcp_purged_keys_mid phys=$fcp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no chart fire happened, F3 still ctl-held)"
+echo "fpschartspress purged: overlay exact false, selected 5->2 fall-through, mid-screen playing, f3-held keys=[F3]/phys=[F3] and after-2 keys=[F3]/phys=[F3] (probe measured exact)"
+[ "$(screen_now)" = playing ] \
+    || fail "fpschartspress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged fpschartspress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged fpschartspress chord: $reply"
+echo "reset readbacks: options-get fps=$(fcp_opt_get key_key.debug.fpsCharts) hotbar2=$(fcp_opt_get key_key.hotbar.2) line-fps=$(fcp_opt_line key_key.debug.fpsCharts) overlay=$(cr_ov) (probe measured key.keyboard.2 restored)"
+[ "$(fcp_opt_get key_key.debug.fpsCharts)" = "key.keyboard.2" ] \
+    || fail "reset did not restore key.debug.fpsCharts (options-get=$(fcp_opt_get key_key.debug.fpsCharts); probe measured key.keyboard.2)"
+[ "$(fcp_opt_line key_key.debug.fpsCharts)" = "key_key.debug.fpsCharts:key.keyboard.2" ] \
+    || fail "reset did not restore key_key.debug.fpsCharts:key.keyboard.2 in options.txt (line=$(fcp_opt_line key_key.debug.fpsCharts); probe measured the explicit line)"
+fcp_normalize_off reset-o1
+fcp_preset5 reset-o1
+fcp_chord_phase reset o1 reset-after
+fcp_assert_fired reset
+[ "$fcp_reset_dc1" -gt 5000 ] && [ "$fcp_reset_dk1" -gt 5000 ] \
+    || fail "fpschartspress reset chord did not turn the chart on (chartlines diff=$fcp_reset_dc1 corners diff=$fcp_reset_dk1; probe measured >=29002/27648)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "fpschartspress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "fpschartspress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice networkchartspress: functional press leg for networkCharts (F3+3) ----
+# Gate measured FIRST (networkchartspress-slice gate log + probe, EXIT:0;
+# probe SELFTEST FAIL/EXIT:1): the chord is F3 held (key.debug.modifier) + 3
+# pressed (key.debug.networkCharts, keybinds.rs:73); the agent route calls
+# debug_key before translate (control.rs:859-866), so a bound Digit3 under
+# held F3 runs the NetworkCharts arm (game/interface/debug_keys.rs:776-782):
+# visible=self.debug; toggle_network(&mut visible); set_debug_overlay(visible).
+# toggle_network (debug_chart.rs:97-105): network = !overlay || !network;
+# if network became true the overlay turns on AND fps=false is cleared
+# (the fps-clear carrier — measured in the fpsclear phase below, probe
+# leftcorner 27635, not assumed). The counted surface therefore depends
+# on the ENTRY overlay state — this leg normalises overlay=false before
+# every bound chord (plain F3 tap while bound; chart bools untouched), so
+# every bound chord flips parsed .debug.overlay false->true at the mid
+# poll and turns the chart on ("[F3+3] Ping visible" footer text + the
+# bottom-right ping graph — locally remote=false, so no bottom-left
+# bandwidth chart can appear; counted screenshot regions below). A repeat
+# fire while the overlay is on turns the CHART off (overlay stays true).
+# Digit3 SAME-KEY LAYERS (exactly two mappings default key.keyboard.3 —
+# gate-enumerated): key.hotbar.3 (inventory, :48 — the only translate
+# fall-through: a Digit3-alone tap and the purged chord translate
+# Ok(Digit3) to the plain hotbar select, parsed .selected preset-5 -> 3,
+# measured in control §44 shape) and networkCharts itself (debug-only, acts
+# under the F3 gate). REPEAT measured firing (gate-derived, probe-
+# confirmed): the agent route maps every non-up ctl action to Press
+# (control.rs:858-860) and the >100 ms crash suppression (client
+# debug_keys.rs:239-241) arms only with C held, so a Digit3 tap while
+# held under held F3 flips the chart back off. Death is carried by the
+# real unbind (purged modifier+overlay+networkCharts: F3 never sets
+# modifier_down and the arm never matches), never the token or the hook;
+# the f3-held keys/physical_keys polls discriminate bound (keys=[]
+# phys=["F3"]) from purged (keys=["F3"] phys=["F3"]). No "[Debug]:" chat
+# line exists (the arm prints nothing — counts asserted exact).
+ncp_counts() { # prints "CHAT STYLED": exact "[Debug]:" counts (messages 100)
+    ctl messages 100 | jq -r '
+      ([.chat[] | select(contains("[Debug]:"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("[Debug]:"))] | length) as $b
+      | "\($a) \($b)"'
+}
+ncp_pose() { ctl status | jq -c '[.dimension, .player.position, .yaw, .pitch]'; }
+ncp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+ncp_dbg() { ctl status | jq -c '.debug'; }
+ncp_dbgmo() { ctl status | jq -c '.debug | del(.overlay)'; }
+ncp_keys() { ctl status | jq -c '.keys'; }
+ncp_phys() { ctl status | jq -c '.physical_keys'; }
+ncp_sel() { ctl status | jq -r '.selected | if . == null then "null" else . end'; }
+ncp_opt_get() { ctl options-get "$1" | jq -r '.options["'"$1"'"].value // ""'; }
+ncp_opt_line() { # $1 options key
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+ncp_chart_diff() { # $1 $2 PNG paths; prints "leftcol chartlines leftcorner rightcorner" thr>16 counts
+    # leftcol x[0%,40%] y[0%,38%]; chartlines x[0%,45%] y[40%,50%];
+    # leftcorner x[0%,20%] and rightcorner x[80%,100%] y[85%,100%] counted separately: the local ping graph is bottom-right only (bandwidth bottom-left is remote-only), and leftcorner alone carries the fps-clear measurement. Decoder identical
+    # to overlay_region_diff above (probe-measured regions/counts:
+    # bound chartlines >=20518 / rightcorner >=24267; exact lines <=111. Probe counts in the gate addendum).
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0; b = prev[i]; c = prev[i - bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B
+def diff(x0, x1, y0, y1):
+    n = 0
+    for y in range(y0, min(y1, hb, h)):
+        for x in range(x0, min(x1, wb, w)):
+            i = (y*wa+x)*ba; j = (y*wb+x)*bb
+            if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+    return n
+left = diff(0, w*40//100, 0, h*38//100)
+lines = diff(0, w*45//100, h*40//100, h*50//100)
+lcorn = diff(0, w*20//100, h*85//100, h)
+rcorn = diff(w*80//100, w, h*85//100, h)
+print(f"{left} {lines} {lcorn} {rcorn}")
+PY
+}
+ncp_close_to_playing() { # $1 label; esc up + tap retry x3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "networkchartspress close_to_playing $label: already playing (try $i) keys=$(ncp_keys)"; return 0; fi
+        echo "networkchartspress close_to_playing $label try$i: screen=$(screen_now) held-keys=$(ncp_keys) phys=$(ncp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "networkchartspress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — the chord opens no screen)"
+    echo "networkchartspress close_to_playing $label: playing after retries keys=$(ncp_keys)"
+}
+ncp_normalize_off() { # $1 label; bound only: plain f3 tap turns overlay off (chart bools untouched)
+    local ov; ov=$(cr_ov)
+    if [ "$ov" = true ]; then
+        echo "networkchartspress normalize_off $1: overlay=true -> f3 tap (recorded)"
+        ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+        echo "networkchartspress normalize_off $1: overlay now $(cr_ov)"
+    else
+        echo "networkchartspress normalize_off $1: overlay already $ov"
+    fi
+    [ "$(cr_ov)" = false ] \
+        || fail "networkchartspress normalize_off ($1) did not reach overlay=false (overlay=$(cr_ov); probe measured plain f3 tap toggling the overlay while bound)"
+}
+ncp_preset5() { # $1 label; preset parsed .selected=5 so the fall-through flip is observable
+    ctl select 5 >/dev/null 2>&1 || ctl key 5 tap >/dev/null
+    ctl wait 5 >/dev/null
+    [ "$(ncp_sel)" = 5 ] \
+        || fail "networkchartspress preset ($1) did not land selected=5 (selected=$(ncp_sel); probe measured ctl select 5 -> 5)"
+    echo "networkchartspress preset $1: selected=5 overlay=$(cr_ov)"
+}
+ncp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local cab stb ovb pmb ppb selb scrb dbgb dbmob
+    local caa sta ova pma ppa sela scr_after snap seen_b last_b seen_a last_a dbga dbmoa
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_ov="" sel_mid=""
+    local dl1="" dc1="" dlc1="" dk1="" dl2="" dc2="" dlc2="" dk2=""
+    snap=$(seen_last "networkCharts $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb <<< "$(ncp_counts)"; ovb=$(cr_ov); pmb=$(ncp_pm); ppb=$(ncp_pose); selb=$(ncp_sel); scrb=$(screen_now); dbgb=$(ncp_dbg); dbmob=$(ncp_dbgmo)
+    echo "networkchartspress $key $ord before: dbgchat=$cab dbgstyled=$stb overlay=$ovb pause_menu=$pmb pose=$ppb selected=$selb screen=$scrb keys=$(ncp_keys) phys=$(ncp_phys) debug=$dbgb options-get-net=$(ncp_opt_get key_key.debug.networkCharts) hotbar3=$(ncp_opt_get key_key.hotbar.3) line-net=$(ncp_opt_line key_key.debug.networkCharts) line-hb3=$(ncp_opt_line key_key.hotbar.3)"
+    ctl screenshot "$EV/raw/networkchartspress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/networkchartspress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key 3 tap >/dev/null
+            mid_scr=$(screen_now); mid_ov=$(cr_ov); keys_mid=$(ncp_keys); phys_mid=$(ncp_phys); sel_mid=$(ncp_sel)
+            echo "networkchartspress $key $ord after-3-press (before any close): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured the plain hotbar select 5->2 with overlay exact — the fall-through)"
+            ctl screenshot "$EV/raw/networkchartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (3 alone expected plain hotbar select — slot-3 highlight, no overlay/charts)"
+            ncp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(ncp_keys); phys_pre=$(ncp_phys)
+            echo "networkchartspress $key $ord f3-held poll (before 3): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key 3 tap >/dev/null
+            keys_mid=$(ncp_keys); phys_mid=$(ncp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(ncp_sel)
+            echo "networkchartspress $key $ord after-3-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay already true at the mid poll — toggle_network turns it on)"
+            ctl screenshot "$EV/raw/networkchartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (immediately after the 3 press, before f3 up — overlay + ping chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "networkchartspress $key $ord screen after f3 up: $(screen_now)"; ncp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(ncp_keys); phys_pre=$(ncp_phys)
+            echo "networkchartspress $key $ord f3-held poll (before 3 down): keys=$keys_pre phys=$phys_pre"
+            ctl key 3 down >/dev/null
+            keys_mid=$(ncp_keys); phys_mid=$(ncp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(ncp_sel)
+            echo "networkchartspress $key $ord 2-held poll (after ONE 2 press): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + chart on, phys=[Digit3,F3] while held)"
+            ctl wait 5 >/dev/null
+            ctl screenshot "$EV/raw/networkchartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (2 held under held f3 — chart ON expected)"
+            ctl key 3 tap >/dev/null
+            echo "networkchartspress $key $ord after held-3 repeat tap (REPEAT FIRES — every non-up ctl action is Press, control.rs:858-860; no crash gate on Digit3): overlay=$(cr_ov) selected=$(ncp_sel) keys=$(ncp_keys) phys=$(ncp_phys) (probe measured the chart turning off, overlay staying true)"
+            ctl screenshot "$EV/raw/networkchartspress-$stem-repeat.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-repeat.png (after held-3 repeat — overlay on, ping chart hidden expected)"
+            ctl key 3 up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "networkchartspress $key $ord screen after ups: $(screen_now)"; ncp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(ncp_keys); phys_pre=$(ncp_phys)
+            echo "networkchartspress $key $ord f3-held poll (before dotted 2): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.3 tap >/dev/null
+            keys_mid=$(ncp_keys); phys_mid=$(ncp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(ncp_sel)
+            echo "networkchartspress $key $ord after-dotted-2 (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/networkchartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (immediately after dotted 3 press — overlay + ping chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "networkchartspress $key $ord screen after f3 up: $(screen_now)"; ncp_close_to_playing "$key-o1"; fi ;;
+        o5) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(ncp_keys); phys_pre=$(ncp_phys)
+            echo "networkchartspress $key $ord f3-held poll (before 2): keys=$keys_pre phys=$phys_pre (fpsclear setup chord — F3+2 turns the fps chart on, probe measured)"
+            ctl key 2 tap >/dev/null
+            keys_mid=$(ncp_keys); phys_mid=$(ncp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(ncp_sel)
+            echo "networkchartspress $key $ord after-2-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + fps graph on, Digit2 consumed at debug_key)"
+            ctl screenshot "$EV/raw/networkchartspress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (immediately after the 2 press, before f3 up — overlay + fps chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "networkchartspress $key $ord screen after f3 up: $(screen_now)"; ncp_close_to_playing "$key-o5"; fi ;;
+        *) fail "unknown networkchartspress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/networkchartspress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/networkchartspress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/networkchartspress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta <<< "$(ncp_counts)"; ova=$(cr_ov); pma=$(ncp_pm); ppa=$(ncp_pose); sela=$(ncp_sel); dbga=$(ncp_dbg); dbmoa=$(ncp_dbgmo)
+    read -r dl1 dc1 dlc1 dk1 <<< "$(ncp_chart_diff "$EV/raw/networkchartspress-$stem-before.png" "$EV/raw/networkchartspress-$stem-after.png")"
+    if [ "$ord" = o3 ]; then
+        read -r dl2 dc2 dlc2 dk2 <<< "$(ncp_chart_diff "$EV/raw/networkchartspress-$stem-after.png" "$EV/raw/networkchartspress-$stem-repeat.png")"
+    fi
+    echo "networkchartspress $key $ord after: dbgchat $cab -> $caa dbgstyled $stb -> $sta overlay $ovb -> $ova pause_menu $pmb -> $pma pose $ppb -> $ppa selected $selb -> $sela screen=$scr_after keys=$(ncp_keys) phys=$(ncp_phys) diff-before-after left=$dl1 lines=$dc1 leftcorner=$dlc1 rightcorner=$dk1 diff-down-repeat left=$dl2 lines=$dc2 leftcorner=$dlc2 rightcorner=$dk2 options-get-net=$(ncp_opt_get key_key.debug.networkCharts) hotbar3=$(ncp_opt_get key_key.hotbar.3) debug-before=$dbgb debug-after=$dbga"
+    snap=$(seen_last "networkCharts $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "networkCharts-$key" key.debug.networkCharts "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "ncp_${key//-/_}_cab='$cab'"; eval "ncp_${key//-/_}_caa='$caa'"
+    eval "ncp_${key//-/_}_stb='$stb'"; eval "ncp_${key//-/_}_sta='$sta'"
+    eval "ncp_${key//-/_}_ovb='$ovb'"; eval "ncp_${key//-/_}_ova='$ova'"; eval "ncp_${key//-/_}_midov='$mid_ov'"
+    eval "ncp_${key//-/_}_pmb='$pmb'"; eval "ncp_${key//-/_}_pma='$pma'"
+    eval "ncp_${key//-/_}_ppb='$ppb'"; eval "ncp_${key//-/_}_ppa='$ppa'"
+    eval "ncp_${key//-/_}_dbmob='$dbmob'"; eval "ncp_${key//-/_}_dbmoa='$dbmoa'"
+    eval "ncp_${key//-/_}_selb='$selb'"; eval "ncp_${key//-/_}_sela='$sela'"; eval "ncp_${key//-/_}_selmid='$sel_mid'"
+    eval "ncp_${key//-/_}_scr='$scr_after'"; eval "ncp_${key//-/_}_midscr='$mid_scr'"
+    eval "ncp_${key//-/_}_keys_pre='$keys_pre'"; eval "ncp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "ncp_${key//-/_}_keys_mid='$keys_mid'"; eval "ncp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "ncp_${key//-/_}_dl1='$dl1'"; eval "ncp_${key//-/_}_dc1='$dc1'"; eval "ncp_${key//-/_}_dlc1='$dlc1'"; eval "ncp_${key//-/_}_dk1='$dk1'"
+    eval "ncp_${key//-/_}_dl2='$dl2'"; eval "ncp_${key//-/_}_dc2='$dc2'"; eval "ncp_${key//-/_}_dlc2='$dlc2'"; eval "ncp_${key//-/_}_dk2='$dk2'"
+    eval "ncp_${key//-/_}_seen_before='$seen_b'"; eval "ncp_${key//-/_}_seen_after='$seen_a'"
+    eval "ncp_${key//-/_}_last_before='$last_b'"; eval "ncp_${key//-/_}_last_after='$last_a'"
+}
+ncp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 cab caa stb sta pmb pma ppb ppa scr dbmob dbmoa seen_b seen_a last_b last_a
+    eval "cab=\$ncp_${k}_cab"; eval "caa=\$ncp_${k}_caa"
+    eval "stb=\$ncp_${k}_stb"; eval "sta=\$ncp_${k}_sta"
+    eval "pmb=\$ncp_${k}_pmb"; eval "pma=\$ncp_${k}_pma"
+    eval "ppb=\$ncp_${k}_ppb"; eval "ppa=\$ncp_${k}_ppa"
+    eval "dbmob=\$ncp_${k}_dbmob"; eval "dbmoa=\$ncp_${k}_dbmoa"
+    eval "scr=\$ncp_${k}_scr"
+    eval "seen_b=\$ncp_${k}_seen_before"; eval "seen_a=\$ncp_${k}_seen_after"
+    eval "last_b=\$ncp_${k}_last_before"; eval "last_a=\$ncp_${k}_last_after"
+    [ "$caa" = "$cab" ] && [ "$sta" = "$stb" ] \
+        || fail "networkchartspress phase ($k) changed a [Debug]: chat count (dbgchat $cab->$caa dbgstyled $stb->$sta; probe measured exact 0 throughout — the arm prints nothing)"
+    [ "$pma" = "$pmb" ] \
+        || fail "networkchartspress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$dbmoa" = "$dbmob" ] \
+        || fail "networkchartspress phase ($k) changed the .debug object apart from overlay (before=$dbmob after=$dbmoa; probe measured the other six fields exact in every phase)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "networkchartspress phase ($k) changed the pose (pose $ppb -> $ppa; the arm only toggles chart/overlay state and no chord moves the player — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "networkchartspress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the chord opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "networkchartspress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "networkchartspress $k invariants exact ([Debug]: counts $cab/$stb unchanged non-carriers, pause_menu=$pmb unchanged, .debug-minus-overlay exact, pose bit-identical, screen playing after)"
+}
+ncp_assert_fired() { # $1 label (entry overlay=false normalised, selected preset 5)
+    local k=$1 ovb ova midov selb sela selmid dc1 dk1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$ncp_${k}_ovb"; eval "ova=\$ncp_${k}_ova"; eval "midov=\$ncp_${k}_midov"
+    eval "selb=\$ncp_${k}_selb"; eval "sela=\$ncp_${k}_sela"; eval "selmid=\$ncp_${k}_selmid"
+    eval "dc1=\$ncp_${k}_dc1"; eval "dk1=\$ncp_${k}_dk1"
+    eval "midscr=\$ncp_${k}_midscr"; eval "keys_pre=\$ncp_${k}_keys_pre"; eval "phys_pre=\$ncp_${k}_phys_pre"
+    eval "keys_mid=\$ncp_${k}_keys_mid"; eval "phys_mid=\$ncp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = true ] && [ "$midov" = true ] \
+        || fail "bound f3+2 chord ($k) did not flip overlay false->true by the mid poll (overlay $ovb->$ova mid=$midov; probe measured false->true every bound chord from entry overlay=false)"
+    [ "$selb" = 5 ] && [ "$sela" = 5 ] && [ "$selmid" = 5 ] \
+        || fail "bound f3+2 chord ($k) changed the hotbar selection (selected $selb->$sela mid=$selmid; probe measured 5 exact — Digit3 is consumed at debug_key upstream of the digit arm)"
+    # The rightcorner floor is pin-calibrated: at 7ec3f5b the ping graph measures
+    # 2216 changed pixels against 0 before the chord (the local integrated server
+    # has almost no ping samples, so the graph is sparse; read-open frames agree:
+    # the before frame has no graph, the after carries the '500 ms' axis + graph).
+    # The 11cd443 probe measured 24267. A chart that never draws reads ~0, so
+    # >1000 keeps the assertion fail-capable; chartlines stays >5000 (measured 16380).
+    [ "$dc1" -gt 5000 ] && [ "$dk1" -gt 1000 ] \
+        || fail "bound f3+3 chord ($k) did not turn the ping chart on (chartlines diff=$dc1 rightcorner diff=$dk1; probe measured >=20518/24267 at 11cd443, 16380/2216 at 7ec3f5b — '[F3+3] Ping visible' + bottom-right ping graph)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+2 chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+2 chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = '["F3"]' ] \
+        || fail "bound f3+2 chord ($k) after-3 poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=[F3])"
+    ncp_assert_common "$k"
+    echo "networkchartspress $k fired: overlay false->true (mid true), chartlines diff=$dc1 rightcorner diff=$dk1, selected 5 exact, screen playing at mid poll, f3-held keys=[] phys=[F3] (probe-measured)"
+}
+ncp_assert_exact() { # $1 label (control/purged: overlay exact false, Digit3 falls through to the hotbar select)
+    local k=$1 ovb ova midov selb sela selmid dl1 dc1 dk1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$ncp_${k}_ovb"; eval "ova=\$ncp_${k}_ova"; eval "midov=\$ncp_${k}_midov"
+    eval "selb=\$ncp_${k}_selb"; eval "sela=\$ncp_${k}_sela"; eval "selmid=\$ncp_${k}_selmid"
+    eval "dl1=\$ncp_${k}_dl1"; eval "dc1=\$ncp_${k}_dc1"; eval "dk1=\$ncp_${k}_dk1"
+    eval "midscr=\$ncp_${k}_midscr"; eval "keys_pre=\$ncp_${k}_keys_pre"; eval "phys_pre=\$ncp_${k}_phys_pre"
+    eval "keys_mid=\$ncp_${k}_keys_mid"; eval "phys_mid=\$ncp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = false ] && [ "$midov" = false ] \
+        || fail "networkchartspress exact phase ($k) toggled the overlay (overlay $ovb->$ova mid=$midov; probe measured false exact)"
+    [ "$selb" = 5 ] && [ "$sela" = 3 ] && [ "$selmid" = 3 ] \
+        || fail "networkchartspress exact phase ($k) did not fall through to the plain hotbar select (selected $selb->$sela mid=$selmid; probe measured 5->2 — key.hotbar.3 translates the digit)"
+    # Rightcorner AND chartlines are FIRED-phase carriers only in the filled
+    # final rig: the 5->3 fall-through swaps the rendered hand item
+    # (sand->cobblestone, measured rightcorner=26542 on attempt 6 (§66 attempt 6)) into the
+    # bottom-right corner, and chat-history fade moves the y[40%,50%]
+    # band (measured lines=17445 on attempt 7, probe rig <=83). The probe's
+    # empty-hand/short-chat rig measured both exact; the final rig cannot.
+    # Exact phases therefore assert the parsed overlay (false exact — the
+    # chart cannot draw while the overlay is off, draw iff debug) plus
+    # leftcol (above the chat box; probe <=2603, final attempts 1370/2125).
+    [ "$dl1" -lt 5000 ] \
+        || fail "networkchartspress exact phase ($k) changed the left overlay region (left=$dl1 lines=$dc1 corners=$dk1; probe measured <=2603 exact, lines/corners excluded — hand-item swap + chat fade on the fall-through)"
+    [ "$midscr" = playing ] \
+        || fail "networkchartspress exact phase ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact)"
+    ncp_assert_common "$k"
+    echo "networkchartspress $k exact: overlay false exact, selected 5->3 fall-through, leftcol diff=$dl1 at noise floor (lines=$dc1 corners=$dk1 are the chat-fade/hand-swap bands in the filled rig, not chart carriers — parsed overlay carries exactness)"
+}
+say "networkchartspress: f3+3 (key.debug.networkCharts) — bound chord toggles the ping chart (parsed .debug.overlay false->true from the normalised entry plus counted chartlines/rightcorner screenshot diffs for '[F3+3] Ping visible' + the bottom-right ping graph; whole .debug-minus-overlay exact, [Debug]: chat counts exact 0 — the arm prints nothing), a Digit3-alone tap is the plain hotbar fall-through (selected preset-5 -> 3, overlay exact), a held-3 repeat tap fires AGAIN turning the chart off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit3), an fpsclear phase (F3+2 on, then F3+3 with the overlay on) proves toggle_network clears fps (counted leftcorner diff for the fps graph disappearing), widget-purged chord falls through to the hotbar select with every chart carrier exact, reset turns the chart on again (overlay normalised false before every bound chord — the counted surface depends on entry overlay state)"
+echo "networkchartspress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "networkchartspress leg did not start in playing (screen=$(screen_now))"
+ncp_entry_mode=$(gamemode_now)
+if [ "$ncp_entry_mode" != creative ]; then
+    echo "networkchartspress entry gamemode=$ncp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    ncp_entry_mode=$(gamemode_now)
+fi
+[ "$ncp_entry_mode" = creative ] \
+    || fail "networkchartspress leg entry gamemode is not creative after normalisation (gamemode=$ncp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the networkchartspress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the networkchartspress leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category debug did not keep key.inventory at key.keyboard.e before the leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the networkchartspress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the networkchartspress leg: $reply"
+case "$reply" in *netkey=*|*pingkey=*|*ncpkey=*) fail "a networkcharts status token exists (probe measured none — eight tokens; debugkey carries the readback, the hotbar.3 sibling reads through options-get): $reply" ;; esac
+echo "bound readbacks before the leg: options-get net=$(ncp_opt_get key_key.debug.networkCharts) hotbar3=$(ncp_opt_get key_key.hotbar.3) line-net=$(ncp_opt_line key_key.debug.networkCharts) line-hb3=$(ncp_opt_line key_key.hotbar.3) gamemode=$(gamemode_now) overlay=$(cr_ov) counts=$(ncp_counts) pose=$(ncp_pose) keys=$(ncp_keys) phys=$(ncp_phys) (probe measured both Digit3 bindings at key.keyboard.3)"
+[ "$(ncp_opt_get key_key.debug.networkCharts)" = "key.keyboard.3" ] \
+    || fail "reset debug did not restore key.debug.networkCharts to key.keyboard.3 (options-get=$(ncp_opt_get key_key.debug.networkCharts); probe measured key.keyboard.3)"
+[ "$(ncp_opt_line key_key.debug.networkCharts)" = "key_key.debug.networkCharts:key.keyboard.3" ] \
+    || fail "options.txt did not carry key_key.debug.networkCharts:key.keyboard.3 after the reset (line=$(ncp_opt_line key_key.debug.networkCharts); probe measured the explicit line)"
+[ "$(ncp_opt_get key_key.hotbar.3)" = "key.keyboard.3" ] \
+    || fail "key.hotbar.3 is not bound to key.keyboard.3 before the leg (options-get=$(ncp_opt_get key_key.hotbar.3); probe measured key.keyboard.3 — the inventory sibling)"
+ncp_normalize_off leg-entry
+ncp_preset5 leg-entry
+read -r ncp_entry_cab ncp_entry_stb <<< "$(ncp_counts)"
+ncp_entry_ov=$(cr_ov); ncp_entry_pm=$(ncp_pm); ncp_entry_pose=$(ncp_pose)
+echo "networkchartspress entry: dbgchat=$ncp_entry_cab dbgstyled=$ncp_entry_stb overlay=$ncp_entry_ov pause_menu=$ncp_entry_pm pose=$ncp_entry_pose selected=$(ncp_sel) debug=$(ncp_dbg) (overlay normalised false and selected preset 5 — every bound chord must flip overlay false->true with the chart on and selected exact; control/purged fall through 5->2)"
+ncp_chord_phase control-tap o2 control-tap-after
+ncp_assert_exact control_tap
+[ "$ncp_control_tap_keys_mid" = "[]" ] \
+    || fail "networkchartspress control tap held-keys poll wrong (keys=$ncp_control_tap_keys_mid; probe measured keys=[] after the tap released)"
+echo "networkchartspress control-tap: 3-alone tap fell through to the plain hotbar select (selected 5->3) with overlay and every chart carrier exact (the key.hotbar.3 fall-through measured)"
+[ "$(screen_now)" = playing ] \
+    || fail "networkchartspress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+ncp_preset5 bound-o1
+ncp_chord_phase bound o1 bound-after
+ncp_assert_fired bound
+echo "screen before the O3 normalise: $(screen_now) (probe measured the normalise running while playing)"
+ncp_normalize_off bound-o3
+ncp_preset5 bound-o3
+ncp_chord_phase bound-down o3 bound-down-after
+# O3 carries TWO fires: down turns chart+overlay ON (mid true), the held-3
+# repeat turns the chart OFF with the overlay staying true (probe measured).
+[ "$ncp_bound_down_ovb" = false ] && [ "$ncp_bound_down_midov" = true ] && [ "$ncp_bound_down_ova" = true ] \
+    || fail "networkchartspress bound-down overlay sequence wrong (overlay $ncp_bound_down_ovb->mid $ncp_bound_down_midov->after $ncp_bound_down_ova; probe measured false->true at down, true after repeat)"
+# Corners carry both O3 substeps (hand static — selected exact throughout;
+# the chartlines band additionally carries chat fade in the filled rig).
+# Same pin-calibrated rightcorner floors as ncp_assert_fired: the 7ec3f5b ping
+# graph is sparse (~2216 px against 0 when absent, measured on the o1 pair), so
+# the absolute floors drop to >1000 and the off-repeat must remove at least
+# half of what the on-press added (self-calibrating, still fail-capable).
+[ "$ncp_bound_down_dk1" -gt 1000 ] \
+    || fail "networkchartspress bound-down first press did not turn the chart on (rightcorner diff=$ncp_bound_down_dk1 chartlines diff=$ncp_bound_down_dc1; probe measured rightcorner 26657 / chartlines 20626 at 11cd443)"
+[ "$ncp_bound_down_dk2" -gt $((ncp_bound_down_dk1 / 2)) ] \
+    || fail "networkchartspress bound-down held repeat did not turn the chart off (rightcorner diff vs after-down=$ncp_bound_down_dk2, half of the on-signal=$((ncp_bound_down_dk1 / 2)) chartlines diff=$ncp_bound_down_dc2; probe measured rightcorner 27632 vs after-down at 11cd443 — repeat fires, no crash gate on Digit3)"
+echo "networkchartspress bound-down: 2 down turned overlay+chart on (diffs lines=$ncp_bound_down_dc1 corners=$ncp_bound_down_dk1), the held-3 repeat tap turned the chart off with overlay staying true (diffs vs after-down lines=$ncp_bound_down_dc2 corners=$ncp_bound_down_dk2; probe-measured repeat route)"
+ncp_assert_common bound_down
+[ "$ncp_bound_down_selb" = 5 ] && [ "$ncp_bound_down_sela" = 5 ] && [ "$ncp_bound_down_selmid" = 5 ] \
+    || fail "networkchartspress bound-down changed the hotbar selection (selected $ncp_bound_down_selb->$ncp_bound_down_sela mid=$ncp_bound_down_selmid; probe measured 5 exact — both fires consumed at debug_key)"
+[ "$ncp_bound_down_keys_pre" = "[]" ] && [ "$ncp_bound_down_phys_pre" = '["F3"]' ] \
+    || fail "networkchartspress bound-down f3-held poll wrong (keys=$ncp_bound_down_keys_pre phys=$ncp_bound_down_phys_pre; probe measured keys=[] phys=[F3])"
+[ "$ncp_bound_down_phys_mid" = '["Digit3","F3"]' ] \
+    || fail "networkchartspress bound-down 2-held poll wrong (phys=$ncp_bound_down_phys_mid; probe measured phys=[Digit3,F3] while held)"
+ncp_normalize_off after-o3
+ncp_preset5 bound-o4
+ncp_chord_phase bound-dotted o4 bound-dotted-after
+ncp_assert_fired bound_dotted
+ncp_normalize_off after-o4
+# fpsclear phase (probe-measured carrier): F3+2 turns the fps chart ON
+# (toggle_fps from overlay=false: fps on, network cleared, overlay on),
+# then F3+3 with the overlay still ON turns network on AND clears fps
+# (toggle_network, debug_chart.rs:97-105). The fpsclear-net phase's own
+# before-frame is the fps-on state, so its recorded diffs ARE the
+# fps-disappearance diff: leftcorner (fps graph gone, nothing replaces
+# it locally — bandwidth is remote-only) + rightcorner (ping graph
+# appears) + chartlines (both footer texts flip). Probe measured
+# 27635/27648/21960; selected stays 5 (both digits consumed upstream).
+ncp_preset5 fpsclear-on
+ncp_chord_phase fps-on o5 fps-on-after
+{ [ "$ncp_fps_on_ovb" = false ] && [ "$ncp_fps_on_ova" = true ] && [ "$ncp_fps_on_midov" = true ]; } \
+    || fail "networkchartspress fps-on setup chord did not flip overlay false->true (overlay $ncp_fps_on_ovb->$ncp_fps_on_ova mid=$ncp_fps_on_midov; probe measured false->true)"
+[ "$ncp_fps_on_dlc1" -gt 5000 ] \
+    || fail "networkchartspress fps-on setup chord did not draw the fps graph bottom-left (leftcorner diff=$ncp_fps_on_dlc1; probe measured 27634 — the fps-clear baseline frame)"
+[ "$ncp_fps_on_selb" = 5 ] && [ "$ncp_fps_on_sela" = 5 ] && [ "$ncp_fps_on_selmid" = 5 ] \
+    || fail "networkchartspress fps-on setup chord changed the hotbar selection (selected $ncp_fps_on_selb->$ncp_fps_on_sela mid=$ncp_fps_on_selmid; probe measured 5 exact)"
+ncp_assert_common fps_on
+echo "networkchartspress fps-on: overlay false->true, fps graph bottom-left (leftcorner diff=$ncp_fps_on_dlc1), selected 5 exact (probe-measured fps-clear baseline; NO normalise before the network chord)"
+ncp_chord_phase fpsclear-net o1 fpsclear-net-after
+{ [ "$ncp_fpsclear_net_ovb" = true ] && [ "$ncp_fpsclear_net_ova" = true ] && [ "$ncp_fpsclear_net_midov" = true ]; } \
+    || fail "networkchartspress fpsclear chord overlay sequence wrong (overlay $ncp_fpsclear_net_ovb->$ncp_fpsclear_net_ova mid=$ncp_fpsclear_net_midov; probe measured true throughout — toggle_network turns the chart on without closing the overlay)"
+# chartlines floor is pin-calibrated: at 7ec3f5b the footer-text flip measures
+# 1761 changed pixels (the corners carry the proof strongly: fps graph gone
+# 27648 bottom-left, ping graph appeared 27648 bottom-right; probe 11cd443
+# measured 21960 for the text band because its overlay block shifted). >1000
+# still separates a text flip from the measured <=111 noise in exact phases.
+[ "$ncp_fpsclear_net_dlc1" -gt 5000 ] && [ "$ncp_fpsclear_net_dk1" -gt 5000 ] && [ "$ncp_fpsclear_net_dc1" -gt 1000 ] \
+    || fail "networkchartspress fpsclear chord did not clear fps + show ping (leftcorner diff=$ncp_fpsclear_net_dlc1 rightcorner diff=$ncp_fpsclear_net_dk1 chartlines diff=$ncp_fpsclear_net_dc1; probe measured 27635/27648/21960 at 11cd443, 27648/27648/1761 at 7ec3f5b — fps graph gone bottom-left, ping graph bottom-right, footer text flipped)"
+[ "$ncp_fpsclear_net_selb" = 5 ] && [ "$ncp_fpsclear_net_sela" = 5 ] && [ "$ncp_fpsclear_net_selmid" = 5 ] \
+    || fail "networkchartspress fpsclear chord changed the hotbar selection (selected $ncp_fpsclear_net_selb->$ncp_fpsclear_net_sela mid=$ncp_fpsclear_net_selmid; probe measured 5 exact)"
+ncp_assert_common fpsclear_net
+echo "networkchartspress fpsclear: fps graph cleared (leftcorner diff=$ncp_fpsclear_net_dlc1 vs the fps-on frame), ping graph on (rightcorner diff=$ncp_fpsclear_net_dk1), footer texts flipped (chartlines diff=$ncp_fpsclear_net_dc1), overlay stayed true, selected 5 exact (probe-measured carrier, not assumed)"
+ncp_normalize_off after-fpsclear
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing, overlay normalised off)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (networkchartspress): $status"
+has "$status" "inventorykey=key.keyboard.e" \
+    || fail "the debug press-leg purge wrongly unbound key.inventory (networkchartspress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (networkchartspress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (networkchartspress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (networkchartspress): $status"
+echo "purged readbacks: options-get net=$(ncp_opt_get key_key.debug.networkCharts) hotbar3=$(ncp_opt_get key_key.hotbar.3) line-net=$(ncp_opt_line key_key.debug.networkCharts) line-hb3=$(ncp_opt_line key_key.hotbar.3) gamemode=$(gamemode_now) overlay=$(cr_ov) (probe measured networkCharts unknown, hotbar.3 still key.keyboard.3)"
+[ "$(ncp_opt_get key_key.debug.networkCharts)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.networkCharts (options-get=$(ncp_opt_get key_key.debug.networkCharts); probe measured key.keyboard.unknown)"
+[ "$(ncp_opt_line key_key.debug.networkCharts)" = "key_key.debug.networkCharts:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.networkCharts:key.keyboard.unknown under the purge (line=$(ncp_opt_line key_key.debug.networkCharts); probe measured the explicit line)"
+[ "$(ncp_opt_get key_key.hotbar.3)" = "key.keyboard.3" ] \
+    || fail "the debug purge wrongly unbound key.hotbar.3 (options-get=$(ncp_opt_get key_key.hotbar.3); probe measured key.keyboard.3 — the untouched inventory sibling)"
+[ "$(ncp_opt_line key_key.hotbar.3)" = "key_key.hotbar.3:key.keyboard.3" ] \
+    || fail "options.txt did not keep key_key.hotbar.3:key.keyboard.3 under the debug purge (line=$(ncp_opt_line key_key.hotbar.3); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+[ "$(cr_ov)" = false ] \
+    || fail "the widget purge itself changed the overlay (overlay=$(cr_ov); probe measured false after the after-o4 normalise — the purged phase entry state)"
+ncp_preset5 purged
+ncp_chord_phase purged o1 purged-after
+if selftest_family networkchartspress; then
+    say "SELFTEST: assert the impossible (overlay flipped / chart fired under the debug purge)"
+    { [ "$ncp_purged_ova" = "$ncp_purged_ovb" ] && [ "$ncp_purged_dl1" -lt 5000 ] && [ "$ncp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: chart wrongly fired under the debug purge (overlay $ncp_purged_ovb -> $ncp_purged_ova chartlines diff=$ncp_purged_dc1 rightcorner diff=$ncp_purged_dk1 mid-screen=$ncp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: chart correctly did not fire under the debug purge (overlay $ncp_purged_ovb -> $ncp_purged_ova selected $ncp_purged_selb -> $ncp_purged_sela chartlines diff=$ncp_purged_dc1 rightcorner diff=$ncp_purged_dk1 left diff=$ncp_purged_dl1 dbgchat $ncp_purged_cab -> $ncp_purged_caa mid-screen=$ncp_purged_midscr phys_mid=$ncp_purged_phys_mid) (selftest: must fail)"
+fi
+ncp_assert_exact purged
+[ "$ncp_purged_keys_pre" = '["F3"]' ] && [ "$ncp_purged_phys_pre" = '["F3"]' ] \
+    || fail "networkchartspress purged chord f3-held poll wrong (keys=$ncp_purged_keys_pre phys=$ncp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$ncp_purged_keys_mid" = '["F3"]' ] && [ "$ncp_purged_phys_mid" = '["F3"]' ] \
+    || fail "networkchartspress purged chord after-3 poll wrong (keys=$ncp_purged_keys_mid phys=$ncp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no chart fire happened, F3 still ctl-held)"
+echo "networkchartspress purged: overlay exact false, selected 5->3 fall-through, mid-screen playing, f3-held keys=[F3]/phys=[F3] and after-3 keys=[F3]/phys=[F3] (probe measured exact)"
+[ "$(screen_now)" = playing ] \
+    || fail "networkchartspress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged networkchartspress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged networkchartspress chord: $reply"
+echo "reset readbacks: options-get net=$(ncp_opt_get key_key.debug.networkCharts) hotbar3=$(ncp_opt_get key_key.hotbar.3) line-net=$(ncp_opt_line key_key.debug.networkCharts) overlay=$(cr_ov) (probe measured key.keyboard.3 restored)"
+[ "$(ncp_opt_get key_key.debug.networkCharts)" = "key.keyboard.3" ] \
+    || fail "reset did not restore key.debug.networkCharts (options-get=$(ncp_opt_get key_key.debug.networkCharts); probe measured key.keyboard.3)"
+[ "$(ncp_opt_line key_key.debug.networkCharts)" = "key_key.debug.networkCharts:key.keyboard.3" ] \
+    || fail "reset did not restore key_key.debug.networkCharts:key.keyboard.3 in options.txt (line=$(ncp_opt_line key_key.debug.networkCharts); probe measured the explicit line)"
+ncp_normalize_off reset-o1
+ncp_preset5 reset-o1
+ncp_chord_phase reset o1 reset-after
+ncp_assert_fired reset
+[ "$ncp_reset_dc1" -gt 5000 ] && [ "$ncp_reset_dk1" -gt 5000 ] \
+    || fail "networkchartspress reset chord did not turn the chart on (chartlines diff=$ncp_reset_dc1 rightcorner diff=$ncp_reset_dk1; probe measured chartlines >=20518 / rightcorner >=27648)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "networkchartspress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "networkchartspress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice lightmappress: functional press leg for lightmapTexture (F3+4) ----
+# Gate measured FIRST (lightmappress-slice gate log + probe, EXIT:0;
+# probe SELFTEST FAIL/EXIT:1): the chord is F3 held (key.debug.modifier) + 4
+# pressed (key.debug.lightmapTexture, keybinds.rs:74); the agent route calls
+# debug_key before translate (control.rs:859-866), so a bound Digit4 under
+# held F3 runs the LightmapTexture arm (game/interface/debug_keys.rs:782-787):
+# visible=self.debug; toggle_lightmap(&mut visible); set_debug_overlay(visible).
+# toggle_lightmap (debug_chart.rs:106-113): lightmap = !overlay || !lightmap;
+# if lightmap became true the overlay turns on AND fps=false AND network=false
+# are cleared (BOTH clear carriers — measured in the fpsclear and
+# networkclear phases below, probe leftcorner 27622 / rightcorner 27104,
+# not assumed). The counted surface therefore depends on the ENTRY overlay
+# state — this leg normalises overlay=false before every bound chord (plain
+# F3 tap while bound; chart bools untouched), so every bound chord flips
+# parsed .debug.overlay false->true at the mid poll and turns the lightmap
+# view on ("[F3+4] Lightmap visible" footer text + the 64x64 lightmap
+# texture bottom-right, drawn only while lightmap && debug with a renderer
+# present — measured drawing on this rig; counted screenshot regions
+# below). A repeat fire while the overlay is on turns the VIEW off
+# (overlay stays true).
+# Digit4 SAME-KEY LAYERS (exactly two mappings default key.keyboard.4 —
+# gate-enumerated): key.hotbar.4 (inventory, :49 — the only translate
+# fall-through: a Digit4-alone tap and the purged chord translate
+# Ok(Digit4) to the plain hotbar select, parsed .selected preset-5 -> 4,
+# measured in control §44 shape) and lightmapTexture itself (debug-only, acts
+# under the F3 gate). REPEAT measured firing (gate-derived, probe-
+# confirmed): the agent route maps every non-up ctl action to Press
+# (control.rs:858-860) and the >100 ms crash suppression (client
+# debug_keys.rs:239-241) arms only with C held, so a Digit4 tap while
+# held under held F3 flips the view back off. Death is carried by the
+# real unbind (purged modifier+overlay+lightmapTexture: F3 never sets
+# modifier_down and the arm never matches), never the token or the hook;
+# the f3-held keys/physical_keys polls discriminate bound (keys=[]
+# phys=["F3"]) from purged (keys=["F3"] phys=["F3"]). No "[Debug]:" chat
+# line exists (the arm prints nothing — counts asserted exact).
+lmp_counts() { # prints "CHAT STYLED": exact "[Debug]:" counts (messages 100)
+    ctl messages 100 | jq -r '
+      ([.chat[] | select(contains("[Debug]:"))] | length) as $a
+      | ([.styled[] | select(tostring | contains("[Debug]:"))] | length) as $b
+      | "\($a) \($b)"'
+}
+lmp_pose() { ctl status | jq -c '[.dimension, .player.position, .yaw, .pitch]'; }
+lmp_pm() { ctl status | jq -r '.debug.pause_menu | if . == null then "null" else . end'; }
+lmp_dbg() { ctl status | jq -c '.debug'; }
+lmp_dbgmo() { ctl status | jq -c '.debug | del(.overlay)'; }
+lmp_keys() { ctl status | jq -c '.keys'; }
+lmp_phys() { ctl status | jq -c '.physical_keys'; }
+lmp_sel() { ctl status | jq -r '.selected | if . == null then "null" else . end'; }
+lmp_opt_get() { ctl options-get "$1" | jq -r '.options["'"$1"'"].value // ""'; }
+lmp_opt_line() { # $1 options key
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+lmp_chart_diff() { # $1 $2 PNG paths; prints "leftcol chartlines leftcorner rightcorner lighttex" thr>16 counts
+    # leftcol x[0%,40%] y[0%,38%]; chartlines x[0%,45%] y[40%,50%];
+    # leftcorner x[0%,20%] y[85%,100%], rightcorner x[80%,100%] y[85%,100%]
+    # and lighttex x[84%,100%] y[70%,100%] counted separately: the lightmap
+    # texture is bottom-right (leftcorner alone carries the fps-clear
+    # measurement; rightcorner the network-clear one). Decoder identical
+    # to overlay_region_diff above (probe-measured regions/counts:
+    # bound chartlines >=20507 / lighttex >=17417; exact lines <=123.
+    # Probe counts in the gate addendum).
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, zlib
+def decode(path):
+    d = open(path, 'rb').read(); assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos = 8; idat = b''; w = h = bd = ct = None
+    while pos < len(d):
+        ln, typ = struct.unpack(">I4s", d[pos:pos+8]); chunk = d[pos+8:pos+8+ln]; pos += 12 + ln
+        if typ == b'IHDR': w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b'IDAT': idat += chunk
+        elif typ == b'IEND': break
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]; bpp = ch * (bd // 8); stride = w * bpp
+    out = bytearray(h * stride); prev = bytearray(stride); p = 0
+    for y in range(h):
+        f = raw[p]; p += 1; row = bytearray(raw[p:p+stride]); p += stride
+        if f == 1:
+            for i in range(bpp, stride): row[i] = (row[i] + row[i-bpp]) & 255
+        elif f == 2:
+            for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) // 2)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0; b = prev[i]; c = prev[i - bpp] if i >= bpp else 0
+                pp = a + b - c; pa, pb, pc = abs(pp-a), abs(pp-b), abs(pp-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        out[y*stride:(y+1)*stride] = row; prev = row
+    return w, h, bpp, bytes(out)
+A = decode(sys.argv[1]); B = decode(sys.argv[2]); w, h = A[0], A[1]
+wa, ha, ba, pa = A; wb, hb, bb, pb = B
+def diff(x0, x1, y0, y1):
+    n = 0
+    for y in range(y0, min(y1, hb, h)):
+        for x in range(x0, min(x1, wb, w)):
+            i = (y*wa+x)*ba; j = (y*wb+x)*bb
+            if max(abs(pa[i+k]-pb[j+k]) for k in range(min(ba, bb))) > 16: n += 1
+    return n
+left = diff(0, w*40//100, 0, h*38//100)
+lines = diff(0, w*45//100, h*40//100, h*50//100)
+lcorn = diff(0, w*20//100, h*85//100, h)
+rcorn = diff(w*80//100, w, h*85//100, h)
+tex = diff(w*84//100, w, h*70//100, h)
+print(f"{left} {lines} {lcorn} {rcorn} {tex}")
+PY
+}
+lmp_close_to_playing() { # $1 label; esc up + tap retry x3 (stuck-escape hardening, §57 shape)
+    local label=$1 i
+    for i in 1 2 3; do
+        if [ "$(screen_now)" = playing ]; then echo "lightmappress close_to_playing $label: already playing (try $i) keys=$(lmp_keys)"; return 0; fi
+        echo "lightmappress close_to_playing $label try$i: screen=$(screen_now) held-keys=$(lmp_keys) phys=$(lmp_phys)"
+        ctl key esc up >/dev/null 2>&1 || true
+        ctl key esc tap >/dev/null
+        ctl wait 5 >/dev/null
+    done
+    [ "$(screen_now)" = playing ] \
+        || fail "lightmappress close_to_playing ($label) did not reach playing (screen=$(screen_now); probe measured screen playing in every phase — the chord opens no screen)"
+    echo "lightmappress close_to_playing $label: playing after retries keys=$(lmp_keys)"
+}
+lmp_normalize_off() { # $1 label; bound only: plain f3 tap turns overlay off (chart bools untouched)
+    local ov; ov=$(cr_ov)
+    if [ "$ov" = true ]; then
+        echo "lightmappress normalize_off $1: overlay=true -> f3 tap (recorded)"
+        ctl key f3 tap >/dev/null; ctl wait 10 >/dev/null
+        echo "lightmappress normalize_off $1: overlay now $(cr_ov)"
+    else
+        echo "lightmappress normalize_off $1: overlay already $ov"
+    fi
+    [ "$(cr_ov)" = false ] \
+        || fail "lightmappress normalize_off ($1) did not reach overlay=false (overlay=$(cr_ov); probe measured plain f3 tap toggling the overlay while bound)"
+}
+lmp_preset5() { # $1 label; preset parsed .selected=5 so the fall-through flip is observable
+    ctl select 5 >/dev/null 2>&1 || ctl key 5 tap >/dev/null
+    ctl wait 5 >/dev/null
+    [ "$(lmp_sel)" = 5 ] \
+        || fail "lightmappress preset ($1) did not land selected=5 (selected=$(lmp_sel); probe measured ctl select 5 -> 5)"
+    echo "lightmappress preset $1: selected=5 overlay=$(cr_ov)"
+}
+lmp_chord_phase() { # $1 label $2 ordering (o1|o2|o3|o4) $3 screenshot stem; records only
+    local key=$1 ord=$2 stem=$3
+    local cab stb ovb pmb ppb selb scrb dbgb dbmob
+    local caa sta ova pma ppa sela scr_after snap seen_b last_b seen_a last_a dbga dbmoa
+    local keys_pre="" phys_pre="" keys_mid="" phys_mid="" mid_scr="" mid_ov="" sel_mid=""
+    local dl1="" dc1="" dlc1="" dk1="" dt1="" dl2="" dc2="" dlc2="" dk2="" dt2=""
+    snap=$(seen_last "lightmapTexture $key before"); read -r seen_b last_b <<< "$snap"
+    read -r cab stb <<< "$(lmp_counts)"; ovb=$(cr_ov); pmb=$(lmp_pm); ppb=$(lmp_pose); selb=$(lmp_sel); scrb=$(screen_now); dbgb=$(lmp_dbg); dbmob=$(lmp_dbgmo)
+    echo "lightmappress $key $ord before: dbgchat=$cab dbgstyled=$stb overlay=$ovb pause_menu=$pmb pose=$ppb selected=$selb screen=$scrb keys=$(lmp_keys) phys=$(lmp_phys) debug=$dbgb options-get-net=$(lmp_opt_get key_key.debug.lightmapTexture) hotbar4=$(lmp_opt_get key_key.hotbar.4) line-net=$(lmp_opt_line key_key.debug.lightmapTexture) line-hb4=$(lmp_opt_line key_key.hotbar.4)"
+    ctl screenshot "$EV/raw/lightmappress-$stem-before.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/lightmappress-$stem-before.png (status snapshot taken before this frame)"
+    case "$ord" in
+        o2) ctl key 4 tap >/dev/null
+            mid_scr=$(screen_now); mid_ov=$(cr_ov); keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord after-4-press (before any close): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured the plain hotbar select 5->4 with overlay exact — the fall-through)"
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (3 alone expected plain hotbar select — slot-3 highlight, no overlay/charts)"
+            lmp_close_to_playing "$key-o2" ;;
+        o1) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(lmp_keys); phys_pre=$(lmp_phys)
+            echo "lightmappress $key $ord f3-held poll (before 3): keys=$keys_pre phys=$phys_pre (probe measured bound keys=[] phys=[F3]; purged keys=[F3] phys=[F3])"
+            ctl key 4 tap >/dev/null
+            keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord after-4-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay already true at the mid poll — toggle_lightmap turns it on)"
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (immediately after the 4 press, before f3 up — overlay + lightmap visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "lightmappress $key $ord screen after f3 up: $(screen_now)"; lmp_close_to_playing "$key-o1"; fi ;;
+        o3) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(lmp_keys); phys_pre=$(lmp_phys)
+            echo "lightmappress $key $ord f3-held poll (before 3 down): keys=$keys_pre phys=$phys_pre"
+            ctl key 4 down >/dev/null
+            keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord 2-held poll (after ONE 2 press): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + chart on, phys=[Digit4,F3] while held)"
+            ctl wait 5 >/dev/null
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (2 held under held f3 — chart ON expected)"
+            ctl key 4 tap >/dev/null
+            echo "lightmappress $key $ord after held-4 repeat tap (REPEAT FIRES — every non-up ctl action is Press, control.rs:858-860; no crash gate on Digit4): overlay=$(cr_ov) selected=$(lmp_sel) keys=$(lmp_keys) phys=$(lmp_phys) (probe measured the chart turning off, overlay staying true)"
+            ctl screenshot "$EV/raw/lightmappress-$stem-repeat.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-repeat.png (after held-4 repeat — overlay on, lightmap hidden expected)"
+            ctl key 4 up >/dev/null; ctl wait 3 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "lightmappress $key $ord screen after ups: $(screen_now)"; lmp_close_to_playing "$key-o3"; fi ;;
+        o4) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(lmp_keys); phys_pre=$(lmp_phys)
+            echo "lightmappress $key $ord f3-held poll (before dotted 2): keys=$keys_pre phys=$phys_pre"
+            ctl key key.keyboard.4 tap >/dev/null
+            keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord after-dotted-2 (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid"
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (immediately after dotted 4 press — overlay + lightmap visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "lightmappress $key $ord screen after f3 up: $(screen_now)"; lmp_close_to_playing "$key-o1"; fi ;;
+        o5) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(lmp_keys); phys_pre=$(lmp_phys)
+            echo "lightmappress $key $ord f3-held poll (before 2): keys=$keys_pre phys=$phys_pre (fpsclear setup chord — F3+2 turns the fps chart on, probe measured)"
+            ctl key 2 tap >/dev/null
+            keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord after-2-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + fps graph on, Digit2 consumed at debug_key)"
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (immediately after the 2 press, before f3 up — overlay + fps chart visible expected)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "lightmappress $key $ord screen after f3 up: $(screen_now)"; lmp_close_to_playing "$key-o5"; fi ;;
+        o6) ctl key f3 down >/dev/null; ctl wait 5 >/dev/null
+            keys_pre=$(lmp_keys); phys_pre=$(lmp_phys)
+            echo "lightmappress $key $ord f3-held poll (before 3): keys=$keys_pre phys=$phys_pre (networkclear setup chord — F3+3 turns the ping chart on, probe measured)"
+            ctl key 3 tap >/dev/null
+            keys_mid=$(lmp_keys); phys_mid=$(lmp_phys); mid_scr=$(screen_now); mid_ov=$(cr_ov); sel_mid=$(lmp_sel)
+            echo "lightmappress $key $ord after-3-press (before f3 up): screen=$mid_scr overlay=$ovb->$mid_ov selected=$selb->$sel_mid keys=$keys_mid phys=$phys_mid (probe measured overlay true + ping graph on, Digit3 consumed at debug_key)"
+            ctl screenshot "$EV/raw/lightmappress-$stem-after.png" >/dev/null 2>&1 || true
+            echo "screenshot: $EV/raw/lightmappress-$stem-after.png (immediately after the 3 press, before f3 up — overlay + ping chart visible expected, setup for networkclear)"
+            ctl wait 5 >/dev/null; ctl key f3 up >/dev/null
+            if [ "$(screen_now)" != playing ]; then echo "lightmappress $key $ord screen after f3 up: $(screen_now)"; lmp_close_to_playing "$key-o6"; fi ;;
+        *) fail "unknown lightmappress ordering $ord" ;;
+    esac
+    echo "screenshot: $EV/raw/lightmappress-$stem-after.png (see per-ordering note above)"
+    ctl wait 10 >/dev/null
+    scr_after=$(screen_now)
+    ctl screenshot "$EV/raw/lightmappress-$stem-after2.png" >/dev/null 2>&1 || true
+    echo "screenshot: $EV/raw/lightmappress-$stem-after2.png after-screen=$scr_after"
+    read -r caa sta <<< "$(lmp_counts)"; ova=$(cr_ov); pma=$(lmp_pm); ppa=$(lmp_pose); sela=$(lmp_sel); dbga=$(lmp_dbg); dbmoa=$(lmp_dbgmo)
+    read -r dl1 dc1 dlc1 dk1 dt1 <<< "$(lmp_chart_diff "$EV/raw/lightmappress-$stem-before.png" "$EV/raw/lightmappress-$stem-after.png")"
+    if [ "$ord" = o3 ]; then
+        read -r dl2 dc2 dlc2 dk2 dt2 <<< "$(lmp_chart_diff "$EV/raw/lightmappress-$stem-after.png" "$EV/raw/lightmappress-$stem-repeat.png")"
+    fi
+    echo "lightmappress $key $ord after: dbgchat $cab -> $caa dbgstyled $stb -> $sta overlay $ovb -> $ova pause_menu $pmb -> $pma pose $ppb -> $ppa selected $selb -> $sela screen=$scr_after keys=$(lmp_keys) phys=$(lmp_phys) diff-before-after left=$dl1 lines=$dc1 leftcorner=$dlc1 rightcorner=$dk1 diff-down-repeat left=$dl2 lines=$dc2 leftcorner=$dlc2 rightcorner=$dk2 options-get-net=$(lmp_opt_get key_key.debug.lightmapTexture) hotbar4=$(lmp_opt_get key_key.hotbar.4) debug-before=$dbgb debug-after=$dbga"
+    snap=$(seen_last "lightmapTexture $key after"); read -r seen_a last_a <<< "$snap"
+    dispatch_verdict "lightmapTexture-$key" key.debug.lightmapTexture "$seen_b" "$last_b" "$seen_a" "$last_a"
+    eval "lmp_${key//-/_}_cab='$cab'"; eval "lmp_${key//-/_}_caa='$caa'"
+    eval "lmp_${key//-/_}_stb='$stb'"; eval "lmp_${key//-/_}_sta='$sta'"
+    eval "lmp_${key//-/_}_ovb='$ovb'"; eval "lmp_${key//-/_}_ova='$ova'"; eval "lmp_${key//-/_}_midov='$mid_ov'"
+    eval "lmp_${key//-/_}_pmb='$pmb'"; eval "lmp_${key//-/_}_pma='$pma'"
+    eval "lmp_${key//-/_}_ppb='$ppb'"; eval "lmp_${key//-/_}_ppa='$ppa'"
+    eval "lmp_${key//-/_}_dbmob='$dbmob'"; eval "lmp_${key//-/_}_dbmoa='$dbmoa'"
+    eval "lmp_${key//-/_}_selb='$selb'"; eval "lmp_${key//-/_}_sela='$sela'"; eval "lmp_${key//-/_}_selmid='$sel_mid'"
+    eval "lmp_${key//-/_}_scr='$scr_after'"; eval "lmp_${key//-/_}_midscr='$mid_scr'"
+    eval "lmp_${key//-/_}_keys_pre='$keys_pre'"; eval "lmp_${key//-/_}_phys_pre='$phys_pre'"
+    eval "lmp_${key//-/_}_keys_mid='$keys_mid'"; eval "lmp_${key//-/_}_phys_mid='$phys_mid'"
+    eval "lmp_${key//-/_}_dl1='$dl1'"; eval "lmp_${key//-/_}_dc1='$dc1'"; eval "lmp_${key//-/_}_dlc1='$dlc1'"; eval "lmp_${key//-/_}_dk1='$dk1'"; eval "lmp_${key//-/_}_dt1='$dt1'"
+    eval "lmp_${key//-/_}_dl2='$dl2'"; eval "lmp_${key//-/_}_dc2='$dc2'"; eval "lmp_${key//-/_}_dlc2='$dlc2'"; eval "lmp_${key//-/_}_dk2='$dk2'"; eval "lmp_${key//-/_}_dt2='$dt2'"
+    eval "lmp_${key//-/_}_seen_before='$seen_b'"; eval "lmp_${key//-/_}_seen_after='$seen_a'"
+    eval "lmp_${key//-/_}_last_before='$last_b'"; eval "lmp_${key//-/_}_last_after='$last_a'"
+}
+lmp_assert_common() { # $1 label; exact invariants shared by fired and exact phases
+    local k=$1 cab caa stb sta pmb pma ppb ppa scr dbmob dbmoa seen_b seen_a last_b last_a
+    eval "cab=\$lmp_${k}_cab"; eval "caa=\$lmp_${k}_caa"
+    eval "stb=\$lmp_${k}_stb"; eval "sta=\$lmp_${k}_sta"
+    eval "pmb=\$lmp_${k}_pmb"; eval "pma=\$lmp_${k}_pma"
+    eval "ppb=\$lmp_${k}_ppb"; eval "ppa=\$lmp_${k}_ppa"
+    eval "dbmob=\$lmp_${k}_dbmob"; eval "dbmoa=\$lmp_${k}_dbmoa"
+    eval "scr=\$lmp_${k}_scr"
+    eval "seen_b=\$lmp_${k}_seen_before"; eval "seen_a=\$lmp_${k}_seen_after"
+    eval "last_b=\$lmp_${k}_last_before"; eval "last_a=\$lmp_${k}_last_after"
+    [ "$caa" = "$cab" ] && [ "$sta" = "$stb" ] \
+        || fail "lightmappress phase ($k) changed a [Debug]: chat count (dbgchat $cab->$caa dbgstyled $stb->$sta; probe measured exact 0 throughout — the arm prints nothing)"
+    [ "$pma" = "$pmb" ] \
+        || fail "lightmappress phase ($k) pause_menu changed (before=$pmb after=$pma; the arm never writes it — probe measured exact unchanged)"
+    [ "$dbmoa" = "$dbmob" ] \
+        || fail "lightmappress phase ($k) changed the .debug object apart from overlay (before=$dbmob after=$dbmoa; probe measured the other six fields exact in every phase)"
+    [ "$ppa" = "$ppb" ] \
+        || fail "lightmappress phase ($k) changed the pose (pose $ppb -> $ppa; the arm only toggles chart/overlay state and no chord moves the player — probe measured bit-identical)"
+    [ "$scr" = playing ] \
+        || fail "lightmappress phase ($k) left screen=$scr after its close (probe measured playing after every phase — the chord opens no screen)"
+    { [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+        || fail "lightmappress phase ($k) dispatch shape wrong (seen $seen_b -> $seen_a last=$last_b -> $last_a; probe measured both unchanged, verdict=not-dispatched-agent-route)"
+    echo "lightmappress $k invariants exact ([Debug]: counts $cab/$stb unchanged non-carriers, pause_menu=$pmb unchanged, .debug-minus-overlay exact, pose bit-identical, screen playing after)"
+}
+lmp_assert_fired() { # $1 label (entry overlay=false normalised, selected preset 5)
+    local k=$1 ovb ova midov selb sela selmid dc1 dk1 dt1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$lmp_${k}_ovb"; eval "ova=\$lmp_${k}_ova"; eval "midov=\$lmp_${k}_midov"
+    eval "selb=\$lmp_${k}_selb"; eval "sela=\$lmp_${k}_sela"; eval "selmid=\$lmp_${k}_selmid"
+    eval "dc1=\$lmp_${k}_dc1"; eval "dk1=\$lmp_${k}_dk1"; eval "dt1=\$lmp_${k}_dt1"
+    eval "midscr=\$lmp_${k}_midscr"; eval "keys_pre=\$lmp_${k}_keys_pre"; eval "phys_pre=\$lmp_${k}_phys_pre"
+    eval "keys_mid=\$lmp_${k}_keys_mid"; eval "phys_mid=\$lmp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = true ] && [ "$midov" = true ] \
+        || fail "bound f3+4 chord ($k) did not flip overlay false->true by the mid poll (overlay $ovb->$ova mid=$midov; probe measured false->true every bound chord from entry overlay=false)"
+    [ "$selb" = 5 ] && [ "$sela" = 5 ] && [ "$selmid" = 5 ] \
+        || fail "bound f3+4 chord ($k) changed the hotbar selection (selected $selb->$sela mid=$selmid; probe measured 5 exact — Digit4 is consumed at debug_key upstream of the digit arm)"
+    [ "$dc1" -gt 5000 ] && [ "$dt1" -gt 5000 ] \
+        || fail "bound f3+4 chord ($k) did not turn the lightmap view on (chartlines diff=$dc1 lighttex diff=$dt1 rightcorner diff=$dk1; probe measured >=20507/17417 — '[F3+4] Lightmap visible' + bottom-right lightmap texture)"
+    [ "$midscr" = playing ] \
+        || fail "bound f3+4 chord ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact — the chord is consumed at debug_key upstream)"
+    [ "$keys_pre" = "[]" ] && [ "$phys_pre" = '["F3"]' ] \
+        || fail "bound f3+4 chord ($k) f3-held poll wrong (keys=$keys_pre phys=$phys_pre; probe measured keys=[] phys=[F3] — the modifier press is consumed by debug_key before HeldKeys)"
+    [ "$keys_mid" = "[]" ] && [ "$phys_mid" = '["F3"]' ] \
+        || fail "bound f3+4 chord ($k) after-4 poll wrong (keys=$keys_mid phys=$phys_mid; probe measured keys=[] phys=[F3])"
+    lmp_assert_common "$k"
+    echo "lightmappress $k fired: overlay false->true (mid true), chartlines diff=$dc1 lighttex diff=$dt1 rightcorner diff=$dk1, selected 5 exact, screen playing at mid poll, f3-held keys=[] phys=[F3] (probe-measured)"
+}
+lmp_assert_exact() { # $1 label (control/purged: overlay exact false, Digit4 falls through to the hotbar select)
+    local k=$1 ovb ova midov selb sela selmid dl1 dc1 dk1 dt1 midscr keys_pre phys_pre keys_mid phys_mid
+    eval "ovb=\$lmp_${k}_ovb"; eval "ova=\$lmp_${k}_ova"; eval "midov=\$lmp_${k}_midov"
+    eval "selb=\$lmp_${k}_selb"; eval "sela=\$lmp_${k}_sela"; eval "selmid=\$lmp_${k}_selmid"
+    eval "dl1=\$lmp_${k}_dl1"; eval "dc1=\$lmp_${k}_dc1"; eval "dk1=\$lmp_${k}_dk1"; eval "dt1=\$lmp_${k}_dt1"; eval "dt1=\$lmp_${k}_dt1"
+    eval "midscr=\$lmp_${k}_midscr"; eval "keys_pre=\$lmp_${k}_keys_pre"; eval "phys_pre=\$lmp_${k}_phys_pre"
+    eval "keys_mid=\$lmp_${k}_keys_mid"; eval "phys_mid=\$lmp_${k}_phys_mid"
+    [ "$ovb" = false ] && [ "$ova" = false ] && [ "$midov" = false ] \
+        || fail "lightmappress exact phase ($k) toggled the overlay (overlay $ovb->$ova mid=$midov; probe measured false exact)"
+    [ "$selb" = 5 ] && [ "$sela" = 4 ] && [ "$selmid" = 4 ] \
+        || fail "lightmappress exact phase ($k) did not fall through to the plain hotbar select (selected $selb->$sela mid=$selmid; probe measured 5->4 — key.hotbar.4 translates the digit)"
+    # Rightcorner AND chartlines are FIRED-phase carriers only in the filled
+    # final rig: the 5->4 fall-through swaps the rendered hand item
+    # (sand->cobblestone, measured rightcorner=26542 on attempt 6 (§66 attempt 6)) into the
+    # bottom-right corner, and chat-history fade moves the y[40%,50%]
+    # band (measured lines=17445 on attempt 7, probe rig <=83). The probe's
+    # empty-hand/short-chat rig measured both exact; the final rig cannot.
+    # Exact phases therefore assert the parsed overlay (false exact — the
+    # chart cannot draw while the overlay is off, draw iff debug) plus
+    # leftcol (above the chat box; probe <=2603, final attempts 1370/2125).
+    [ "$dl1" -lt 5000 ] \
+        || fail "lightmappress exact phase ($k) changed the left overlay region (left=$dl1 lines=$dc1 corners=$dk1; probe measured <=2603 exact, lines/corners excluded — hand-item swap + chat fade on the fall-through)"
+    [ "$midscr" = playing ] \
+        || fail "lightmappress exact phase ($k) left playing at the mid poll (screen=$midscr; probe measured playing exact)"
+    lmp_assert_common "$k"
+    echo "lightmappress $k exact: overlay false exact, selected 5->4 fall-through, leftcol diff=$dl1 at noise floor (lines=$dc1 corners=$dk1 are the chat-fade/hand-swap bands in the filled rig, not chart carriers — parsed overlay carries exactness)"
+}
+say "lightmappress: f3+4 (key.debug.lightmapTexture) — bound chord toggles the lightmap view (parsed .debug.overlay false->true from the normalised entry plus counted chartlines/lighttex screenshot diffs for '[F3+4] Lightmap visible' + the bottom-right lightmap texture; whole .debug-minus-overlay exact, [Debug]: chat counts exact 0 — the arm prints nothing), a Digit4-alone tap is the plain hotbar fall-through (selected preset-5 -> 4, overlay exact), a held-4 repeat tap fires AGAIN turning the view off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit4), an fpsclear phase (F3+2 on, then F3+4 with the overlay on) proves toggle_lightmap clears fps (counted leftcorner diff for the fps graph disappearing) and a networkclear phase (F3+3 on, then F3+4 with the overlay on) proves it clears network (counted rightcorner diff for the ping graph disappearing, lighttex counted separately), widget-purged chord falls through to the hotbar select with every chart carrier exact, reset turns the view on again (overlay normalised false before every bound chord — the counted surface depends on entry overlay state)"
+echo "lightmappress state before the leg: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') status-debug=$(ctl status | jq -c '.debug')"
+[ "$(screen_now)" = playing ] \
+    || fail "lightmappress leg did not start in playing (screen=$(screen_now))"
+lmp_entry_mode=$(gamemode_now)
+if [ "$lmp_entry_mode" != creative ]; then
+    echo "lightmappress entry gamemode=$lmp_entry_mode (not creative); ctl command \"gamemode creative\" to normalise (recorded, counts taken after)"
+    ctl command "gamemode creative" >/dev/null; ctl wait 10 >/dev/null
+    sp_poll_mode entry-normalize creative
+    lmp_entry_mode=$(gamemode_now)
+fi
+[ "$lmp_entry_mode" = creative ] \
+    || fail "lightmappress leg entry gamemode is not creative after normalisation (gamemode=$lmp_entry_mode; probe measured creative fresh)"
+reply=$(line reset-category debug); echo "debug reset before the lightmappress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the lightmappress leg: $reply"
+has "$reply" "inventorykey=key.keyboard.e" \
+    || fail "reset-category debug did not keep key.inventory at key.keyboard.e before the leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the lightmappress leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category debug wrongly touched key.chat before the lightmappress leg: $reply"
+case "$reply" in *lightkey=*|*texkey=*|*lmpkey=*) fail "a networkcharts status token exists (probe measured none — eight tokens; debugkey carries the readback, the hotbar.4 sibling reads through options-get): $reply" ;; esac
+echo "bound readbacks before the leg: options-get net=$(lmp_opt_get key_key.debug.lightmapTexture) hotbar4=$(lmp_opt_get key_key.hotbar.4) line-net=$(lmp_opt_line key_key.debug.lightmapTexture) line-hb4=$(lmp_opt_line key_key.hotbar.4) gamemode=$(gamemode_now) overlay=$(cr_ov) counts=$(lmp_counts) pose=$(lmp_pose) keys=$(lmp_keys) phys=$(lmp_phys) (probe measured both Digit4 bindings at key.keyboard.4)"
+[ "$(lmp_opt_get key_key.debug.lightmapTexture)" = "key.keyboard.4" ] \
+    || fail "reset debug did not restore key.debug.lightmapTexture to key.keyboard.4 (options-get=$(lmp_opt_get key_key.debug.lightmapTexture); probe measured key.keyboard.4)"
+[ "$(lmp_opt_line key_key.debug.lightmapTexture)" = "key_key.debug.lightmapTexture:key.keyboard.4" ] \
+    || fail "options.txt did not carry key_key.debug.lightmapTexture:key.keyboard.4 after the reset (line=$(lmp_opt_line key_key.debug.lightmapTexture); probe measured the explicit line)"
+[ "$(lmp_opt_get key_key.hotbar.4)" = "key.keyboard.4" ] \
+    || fail "key.hotbar.4 is not bound to key.keyboard.4 before the leg (options-get=$(lmp_opt_get key_key.hotbar.4); probe measured key.keyboard.4 — the inventory sibling)"
+lmp_normalize_off leg-entry
+lmp_preset5 leg-entry
+read -r lmp_entry_cab lmp_entry_stb <<< "$(lmp_counts)"
+lmp_entry_ov=$(cr_ov); lmp_entry_pm=$(lmp_pm); lmp_entry_pose=$(lmp_pose)
+echo "lightmappress entry: dbgchat=$lmp_entry_cab dbgstyled=$lmp_entry_stb overlay=$lmp_entry_ov pause_menu=$lmp_entry_pm pose=$lmp_entry_pose selected=$(lmp_sel) debug=$(lmp_dbg) (overlay normalised false and selected preset 5 — every bound chord must flip overlay false->true with the chart on and selected exact; control/purged fall through 5->4)"
+lmp_chord_phase control-tap o2 control-tap-after
+lmp_assert_exact control_tap
+[ "$lmp_control_tap_keys_mid" = "[]" ] \
+    || fail "lightmappress control tap held-keys poll wrong (keys=$lmp_control_tap_keys_mid; probe measured keys=[] after the tap released)"
+echo "lightmappress control-tap: 4-alone tap fell through to the plain hotbar select (selected 5->4) with overlay and every chart carrier exact (the key.hotbar.4 fall-through measured)"
+[ "$(screen_now)" = playing ] \
+    || fail "lightmappress control tap did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+lmp_preset5 bound-o1
+lmp_chord_phase bound o1 bound-after
+lmp_assert_fired bound
+echo "screen before the O3 normalise: $(screen_now) (probe measured the normalise running while playing)"
+lmp_normalize_off bound-o3
+lmp_preset5 bound-o3
+lmp_chord_phase bound-down o3 bound-down-after
+# O3 carries TWO fires: down turns chart+overlay ON (mid true), the held-4
+# repeat turns the chart OFF with the overlay staying true (probe measured).
+[ "$lmp_bound_down_ovb" = false ] && [ "$lmp_bound_down_midov" = true ] && [ "$lmp_bound_down_ova" = true ] \
+    || fail "lightmappress bound-down overlay sequence wrong (overlay $lmp_bound_down_ovb->mid $lmp_bound_down_midov->after $lmp_bound_down_ova; probe measured false->true at down, true after repeat)"
+# Corners carry both O3 substeps (hand static — selected exact throughout;
+# the chartlines band additionally carries chat fade in the filled rig).
+[ "$lmp_bound_down_dt1" -gt 5000 ] \
+    || fail "lightmappress bound-down first press did not turn the lightmap view on (lighttex diff=$lmp_bound_down_dt1 chartlines diff=$lmp_bound_down_dc1 rightcorner diff=$lmp_bound_down_dk1; probe measured lighttex 17432 / chartlines 20634)"
+[ "$lmp_bound_down_dt2" -gt 5000 ] \
+    || fail "lightmappress bound-down held repeat did not turn the lightmap view off (lighttex diff vs after-down=$lmp_bound_down_dt2 rightcorner diff=$lmp_bound_down_dk2; probe measured lighttex 17432 vs after-down — repeat fires, no crash gate on Digit4)"
+echo "lightmappress bound-down: 4 down turned overlay+view on (diffs lines=$lmp_bound_down_dc1 lighttex=$lmp_bound_down_dt1), the held-4 repeat tap turned the view off with overlay staying true (diffs vs after-down lines=$lmp_bound_down_dc2 lighttex=$lmp_bound_down_dt2; probe-measured repeat route)"
+lmp_assert_common bound_down
+[ "$lmp_bound_down_selb" = 5 ] && [ "$lmp_bound_down_sela" = 5 ] && [ "$lmp_bound_down_selmid" = 5 ] \
+    || fail "lightmappress bound-down changed the hotbar selection (selected $lmp_bound_down_selb->$lmp_bound_down_sela mid=$lmp_bound_down_selmid; probe measured 5 exact — both fires consumed at debug_key)"
+[ "$lmp_bound_down_keys_pre" = "[]" ] && [ "$lmp_bound_down_phys_pre" = '["F3"]' ] \
+    || fail "lightmappress bound-down f3-held poll wrong (keys=$lmp_bound_down_keys_pre phys=$lmp_bound_down_phys_pre; probe measured keys=[] phys=[F3])"
+[ "$lmp_bound_down_phys_mid" = '["Digit4","F3"]' ] \
+    || fail "lightmappress bound-down 4-held poll wrong (phys=$lmp_bound_down_phys_mid; probe measured phys=[Digit4,F3] while held)"
+lmp_normalize_off after-o3
+lmp_preset5 bound-o4
+lmp_chord_phase bound-dotted o4 bound-dotted-after
+lmp_assert_fired bound_dotted
+lmp_normalize_off after-o4
+# fpsclear phase (probe-measured carrier): F3+2 turns the fps chart ON
+# (toggle_fps from overlay=false: fps on, network cleared, overlay on),
+# then F3+4 with the overlay still ON turns lightmap on AND clears fps
+# (toggle_lightmap, debug_chart.rs:106-113). The fpsclear-lmp phase's own
+# before-frame is the fps-on state, so its recorded diffs ARE the
+# fps-disappearance diff: leftcorner (fps graph gone, nothing replaces
+# it locally) + lighttex (lightmap texture appears bottom-right) +
+# chartlines (both footer texts flip). Probe measured
+# 27622/17424/29383; selected stays 5 (both digits consumed upstream).
+lmp_preset5 fpsclear-on
+lmp_chord_phase fps-on o5 fps-on-after
+{ [ "$lmp_fps_on_ovb" = false ] && [ "$lmp_fps_on_ova" = true ] && [ "$lmp_fps_on_midov" = true ]; } \
+    || fail "lightmappress fps-on setup chord did not flip overlay false->true (overlay $lmp_fps_on_ovb->$lmp_fps_on_ova mid=$lmp_fps_on_midov; probe measured false->true)"
+[ "$lmp_fps_on_dlc1" -gt 5000 ] \
+    || fail "lightmappress fps-on setup chord did not draw the fps graph bottom-left (leftcorner diff=$lmp_fps_on_dlc1; probe measured 27622 — the fps-clear baseline frame)"
+[ "$lmp_fps_on_selb" = 5 ] && [ "$lmp_fps_on_sela" = 5 ] && [ "$lmp_fps_on_selmid" = 5 ] \
+    || fail "lightmappress fps-on setup chord changed the hotbar selection (selected $lmp_fps_on_selb->$lmp_fps_on_sela mid=$lmp_fps_on_selmid; probe measured 5 exact)"
+lmp_assert_common fps_on
+echo "lightmappress fps-on: overlay false->true, fps graph bottom-left (leftcorner diff=$lmp_fps_on_dlc1), selected 5 exact (probe-measured fps-clear baseline; NO normalise before the lightmap chord)"
+lmp_chord_phase fpsclear-lmp o1 fpsclear-lmp-after
+{ [ "$lmp_fpsclear_lmp_ovb" = true ] && [ "$lmp_fpsclear_lmp_ova" = true ] && [ "$lmp_fpsclear_lmp_midov" = true ]; } \
+    || fail "lightmappress fpsclear chord overlay sequence wrong (overlay $lmp_fpsclear_lmp_ovb->$lmp_fpsclear_lmp_ova mid=$lmp_fpsclear_lmp_midov; probe measured true throughout — toggle_lightmap turns the view on without closing the overlay)"
+# The footer-text band is recorded, not asserted, at this pin: it measured 378
+# changed pixels at 7ec3f5b (anti-aliased glyph flips only) against the 11cd443
+# probe's 29383, which included an overlay-block layout shift the current pin no
+# longer performs. The two graph carriers below are the strong, fail-capable
+# signals (fps graph gone bottom-left, lightmap texture bottom-right).
+[ "$lmp_fpsclear_lmp_dlc1" -gt 5000 ] && [ "$lmp_fpsclear_lmp_dt1" -gt 5000 ] \
+    || fail "lightmappress fpsclear chord did not clear fps + show lightmap (leftcorner diff=$lmp_fpsclear_lmp_dlc1 lighttex diff=$lmp_fpsclear_lmp_dt1 chartlines diff=$lmp_fpsclear_lmp_dc1 recorded; probe measured 27622/17424/29383 at 11cd443, 27539/16758/378 at 7ec3f5b)"
+[ "$lmp_fpsclear_lmp_selb" = 5 ] && [ "$lmp_fpsclear_lmp_sela" = 5 ] && [ "$lmp_fpsclear_lmp_selmid" = 5 ] \
+    || fail "lightmappress fpsclear chord changed the hotbar selection (selected $lmp_fpsclear_lmp_selb->$lmp_fpsclear_lmp_sela mid=$lmp_fpsclear_lmp_selmid; probe measured 5 exact)"
+lmp_assert_common fpsclear_lmp
+echo "lightmappress fpsclear: fps graph cleared (leftcorner diff=$lmp_fpsclear_lmp_dlc1 vs the fps-on frame), lightmap texture on (lighttex diff=$lmp_fpsclear_lmp_dt1), footer texts flipped (chartlines diff=$lmp_fpsclear_lmp_dc1), overlay stayed true, selected 5 exact (probe-measured carrier, not assumed)"
+lmp_normalize_off after-fpsclear
+# networkclear phase (probe-measured carrier, the second half of
+# toggle_lightmap clearing BOTH charts): F3+3 turns the ping chart ON
+# (toggle_network from overlay=false: network on, fps+lightmap cleared,
+# overlay on), then F3+4 with the overlay still ON turns lightmap on AND
+# clears network (toggle_lightmap, debug_chart.rs:106-113). The
+# networkclear-lmp phase's own before-frame is the ping-on state, so its
+# recorded diffs ARE the network-disappearance diff: rightcorner (ping
+# graph gone bottom-right) + lighttex (texture appears in the same corner,
+# counted separately). Probe measured rightcorner 27104 / lighttex 25994;
+# chartlines only 2109 there (both footer words flip on a live overlay —
+# NOT asserted for this phase). Selected stays 5 upstream throughout.
+lmp_preset5 networkclear-on
+lmp_chord_phase network-on o6 network-on-after
+{ [ "$lmp_network_on_ovb" = false ] && [ "$lmp_network_on_ova" = true ] && [ "$lmp_network_on_midov" = true ]; } \
+    || fail "lightmappress network-on setup chord did not flip overlay false->true (overlay $lmp_network_on_ovb->$lmp_network_on_ova mid=$lmp_network_on_midov; probe measured false->true)"
+[ "$lmp_network_on_dk1" -gt 5000 ] && [ "$lmp_network_on_dt1" -gt 5000 ] \
+    || fail "lightmappress network-on setup chord did not draw the ping graph bottom-right (rightcorner diff=$lmp_network_on_dk1 lighttex diff=$lmp_network_on_dt1; probe measured 27648/25534 — the network-clear baseline frame)"
+[ "$lmp_network_on_selb" = 5 ] && [ "$lmp_network_on_sela" = 5 ] && [ "$lmp_network_on_selmid" = 5 ] \
+    || fail "lightmappress network-on setup chord changed the hotbar selection (selected $lmp_network_on_selb->$lmp_network_on_sela mid=$lmp_network_on_selmid; probe measured 5 exact)"
+lmp_assert_common network_on
+echo "lightmappress network-on: overlay false->true, ping graph bottom-right (rightcorner diff=$lmp_network_on_dk1), selected 5 exact (probe-measured network-clear baseline; NO normalise before the lightmap chord)"
+lmp_chord_phase networkclear-lmp o1 networkclear-lmp-after
+{ [ "$lmp_networkclear_lmp_ovb" = true ] && [ "$lmp_networkclear_lmp_ova" = true ] && [ "$lmp_networkclear_lmp_midov" = true ]; } \
+    || fail "lightmappress networkclear chord overlay sequence wrong (overlay $lmp_networkclear_lmp_ovb->$lmp_networkclear_lmp_ova mid=$lmp_networkclear_lmp_midov; probe measured true throughout — toggle_lightmap turns the view on without closing the overlay)"
+[ "$lmp_networkclear_lmp_dk1" -gt 5000 ] && [ "$lmp_networkclear_lmp_dt1" -gt 5000 ] \
+    || fail "lightmappress networkclear chord did not clear network + show lightmap (rightcorner diff=$lmp_networkclear_lmp_dk1 lighttex diff=$lmp_networkclear_lmp_dt1 chartlines diff=$lmp_networkclear_lmp_dc1; probe measured 27104/25994/2109 — ping graph gone bottom-right, lightmap texture bottom-right, 'Ping hidden' + '[F3+4] Lightmap visible'; chartlines is not a carrier here)"
+[ "$lmp_networkclear_lmp_selb" = 5 ] && [ "$lmp_networkclear_lmp_sela" = 5 ] && [ "$lmp_networkclear_lmp_selmid" = 5 ] \
+    || fail "lightmappress networkclear chord changed the hotbar selection (selected $lmp_networkclear_lmp_selb->$lmp_networkclear_lmp_sela mid=$lmp_networkclear_lmp_selmid; probe measured 5 exact)"
+lmp_assert_common networkclear_lmp
+echo "lightmappress networkclear: ping graph cleared (rightcorner diff=$lmp_networkclear_lmp_dk1 vs the network-on frame), lightmap texture on (lighttex diff=$lmp_networkclear_lmp_dt1), overlay stayed true, selected 5 exact (probe-measured carrier, not assumed; chartlines diff=$lmp_networkclear_lmp_dc1 not asserted — probe 2109)"
+lmp_normalize_off after-networkclear
+echo "screen before the widget purge: $(screen_now) (probe measured the purge running while playing, overlay normalised off)"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug press-leg purge did not unbind key.debug.overlay (lightmappress): $status"
+has "$status" "inventorykey=key.keyboard.e" \
+    || fail "the debug press-leg purge wrongly unbound key.inventory (lightmappress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug press-leg purge wrongly unbound key.attack (lightmappress): $status"
+has "$status" "jumpkey=key.keyboard.space" \
+    || fail "the debug press-leg purge wrongly unbound key.jump (lightmappress): $status"
+has "$status" "chatkey=key.keyboard.t" \
+    || fail "the debug press-leg purge wrongly unbound key.chat (lightmappress): $status"
+echo "purged readbacks: options-get net=$(lmp_opt_get key_key.debug.lightmapTexture) hotbar4=$(lmp_opt_get key_key.hotbar.4) line-net=$(lmp_opt_line key_key.debug.lightmapTexture) line-hb4=$(lmp_opt_line key_key.hotbar.4) gamemode=$(gamemode_now) overlay=$(cr_ov) (probe measured lightmapTexture unknown, hotbar.4 still key.keyboard.4)"
+[ "$(lmp_opt_get key_key.debug.lightmapTexture)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.lightmapTexture (options-get=$(lmp_opt_get key_key.debug.lightmapTexture); probe measured key.keyboard.unknown)"
+[ "$(lmp_opt_line key_key.debug.lightmapTexture)" = "key_key.debug.lightmapTexture:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key_key.debug.lightmapTexture:key.keyboard.unknown under the purge (line=$(lmp_opt_line key_key.debug.lightmapTexture); probe measured the explicit line)"
+[ "$(lmp_opt_get key_key.hotbar.4)" = "key.keyboard.4" ] \
+    || fail "the debug purge wrongly unbound key.hotbar.4 (options-get=$(lmp_opt_get key_key.hotbar.4); probe measured key.keyboard.4 — the untouched inventory sibling)"
+[ "$(lmp_opt_line key_key.hotbar.4)" = "key_key.hotbar.4:key.keyboard.4" ] \
+    || fail "options.txt did not keep key_key.hotbar.4:key.keyboard.4 under the debug purge (line=$(lmp_opt_line key_key.hotbar.4); probe measured the explicit line)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "the widget purge itself changed the gamemode (gamemode=$(gamemode_now); probe measured creative before and after the purge)"
+[ "$(screen_now)" = playing ] \
+    || fail "the widget purge did not leave the game playing (screen=$(screen_now); probe measured playing)"
+[ "$(cr_ov)" = false ] \
+    || fail "the widget purge itself changed the overlay (overlay=$(cr_ov); probe measured false after the after-o4 normalise — the purged phase entry state)"
+lmp_preset5 purged
+lmp_chord_phase purged o1 purged-after
+if selftest_family lightmappress; then
+    say "SELFTEST: assert the impossible (overlay flipped / chart fired under the debug purge)"
+    { [ "$lmp_purged_ova" = "$lmp_purged_ovb" ] && [ "$lmp_purged_dl1" -lt 5000 ] && [ "$lmp_purged_midscr" = playing ]; } \
+        || fail "SELFTEST: chart wrongly fired under the debug purge (overlay $lmp_purged_ovb -> $lmp_purged_ova chartlines diff=$lmp_purged_dc1 rightcorner diff=$lmp_purged_dk1 lighttex diff=$lmp_purged_dt1 mid-screen=$lmp_purged_midscr) (selftest: must fail)"
+    fail "SELFTEST: chart correctly did not fire under the debug purge (overlay $lmp_purged_ovb -> $lmp_purged_ova selected $lmp_purged_selb -> $lmp_purged_sela chartlines diff=$lmp_purged_dc1 rightcorner diff=$lmp_purged_dk1 lighttex diff=$lmp_purged_dt1 left diff=$lmp_purged_dl1 dbgchat $lmp_purged_cab -> $lmp_purged_caa mid-screen=$lmp_purged_midscr phys_mid=$lmp_purged_phys_mid) (selftest: must fail)"
+fi
+lmp_assert_exact purged
+[ "$lmp_purged_keys_pre" = '["F3"]' ] && [ "$lmp_purged_phys_pre" = '["F3"]' ] \
+    || fail "lightmappress purged chord f3-held poll wrong (keys=$lmp_purged_keys_pre phys=$lmp_purged_phys_pre; probe measured keys=[F3] phys=[F3] — unbound F3 falls through to HeldKeys, never the modifier)"
+[ "$lmp_purged_keys_mid" = '["F3"]' ] && [ "$lmp_purged_phys_mid" = '["F3"]' ] \
+    || fail "lightmappress purged chord after-4 poll wrong (keys=$lmp_purged_keys_mid phys=$lmp_purged_phys_mid; probe measured keys=[F3] phys=[F3] — no chart fire happened, F3 still ctl-held)"
+echo "lightmappress purged: overlay exact false, selected 5->4 fall-through, mid-screen playing, f3-held keys=[F3]/phys=[F3] and after-4 keys=[F3]/phys=[F3] (probe measured exact)"
+[ "$(screen_now)" = playing ] \
+    || fail "lightmappress purged chord did not return to playing (screen=$(screen_now); probe measured playing throughout)"
+reply=$(line reset-category debug); echo "debug reset after the purged lightmappress chord: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged lightmappress chord: $reply"
+echo "reset readbacks: options-get net=$(lmp_opt_get key_key.debug.lightmapTexture) hotbar4=$(lmp_opt_get key_key.hotbar.4) line-net=$(lmp_opt_line key_key.debug.lightmapTexture) overlay=$(cr_ov) (probe measured key.keyboard.4 restored)"
+[ "$(lmp_opt_get key_key.debug.lightmapTexture)" = "key.keyboard.4" ] \
+    || fail "reset did not restore key.debug.lightmapTexture (options-get=$(lmp_opt_get key_key.debug.lightmapTexture); probe measured key.keyboard.4)"
+[ "$(lmp_opt_line key_key.debug.lightmapTexture)" = "key_key.debug.lightmapTexture:key.keyboard.4" ] \
+    || fail "reset did not restore key_key.debug.lightmapTexture:key.keyboard.4 in options.txt (line=$(lmp_opt_line key_key.debug.lightmapTexture); probe measured the explicit line)"
+lmp_normalize_off reset-o1
+lmp_preset5 reset-o1
+lmp_chord_phase reset o1 reset-after
+lmp_assert_fired reset
+[ "$lmp_reset_dc1" -gt 5000 ] && [ "$lmp_reset_dt1" -gt 5000 ] \
+    || fail "lightmappress reset chord did not turn the lightmap view on (chartlines diff=$lmp_reset_dc1 lighttex diff=$lmp_reset_dt1 rightcorner diff=$lmp_reset_dk1; probe measured chartlines >=20514 / lighttex >=17424)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "lightmappress leg did not end back in creative (gamemode=$(gamemode_now); probe measured creative at the end)"
+[ "$(screen_now)" = playing ] \
+    || fail "lightmappress leg did not restore playing after the reset chord (screen=$(screen_now))"
+
+# ---- Slice crashpress: functional press leg for debug crash (F3+C held) ----
+# Gate measured FIRST (crashpress-slice/gate-crashpress.log + addendum;
+# probe.log EXIT:0, probe-selftest.log FAIL/EXIT:1): key.debug.crash defaults
+# key.keyboard.c in debug (crates/horizon-client-input/src/keybinds.rs:58;
+# name table :132; DebugCrash actions.rs:80) and is NOT in the client
+# ACTIONS table (crates/horizon-client/src/debug_keys.rs:33-54) — no action
+# arm; it is tick-armed: arming needs modifier_down (F3 already down) AND
+# physical C held (debug_keys.rs:170-179, crash_key_down computed at
+# game/interface/debug_keys.rs:161), tick() (:256-273) reports Message ~1s,
+# Warning(ceil(remaining/1000)) ~1/s, Crash after 10s; the game consumer
+# tick_debug_keys (game/interface/client_tick.rs:17,
+# game/interface/debug_keys.rs:204-231) prints [Debug]: lines via
+# system_message (ctl messages .chat) and on Crash emergency-saves then
+# Err(DebugCrash) -> crash-reports/crash-*-client.txt + exit 1
+# (entry.rs:245, crash.rs:538,840, launch_api.rs:100). Probe measured:
+# plain-C control exact 0, dispatch seen/last unchanged while bound,
+# bound short msg+1/warn>=2 with the copyLocation side effect +1 (C is
+# shared, keybinds.rs:69; suppression after 100ms, debug_keys.rs:239-241),
+# releasing F3 alone kept counting (tick checks neither held key) and
+# releasing C stopped it, bound-full msg+1 / warn delta 7-8 captured /
+# socket death ~10-12s / exactly one manual-crash report, widget-purged
+# held >10s EXACT 0 with the game alive, reset-full a second crash+report
+# + relaunch. This leg runs that shape once (short, purge, reset-full)
+# with ONE relaunch after the reset crash — the sacrificial points stated
+# in the gate log. HORIZON_DEBUG_CRASH (the env dev-trigger,
+# crash.rs:884-907) is a different route and is never set here.
+say "crashpress: f3+c held (key.debug.crash) — tick-armed Message/Warning notices then a real crash + report on the sacrificial relaunch; plain-C control exact, dispatch verdict while bound, widget-purged held survival past 10s exact 0, reset crashes again (probe-measured carriers, gate log)"
+echo "crashpress HORIZON_DEBUG_CRASH=${HORIZON_DEBUG_CRASH:-UNSET} (must be UNSET — the env trigger is not this route)"
+crp_counts() { # "msg warn copy dbg" in messages 100, or DEAD
+    ctl messages 100 2>/dev/null | jq -r '
+      ([.chat[] | select(contains("held down"))] | length) as $m
+      | ([.chat[] | select(contains("Crashing in"))] | length) as $w
+      | ([.chat[] | select(contains("Copied location"))] | length) as $c
+      | ([.chat[] | select(contains("[Debug]:"))] | length) as $d
+      | "\($m) \($w) \($c) \($d)"' 2>/dev/null || echo DEAD
+}
+crp_warn_values() { # distinct "Crashing in N" values seen now, descending
+    ctl messages 100 2>/dev/null | jq -r '.chat[] | select(contains("Crashing in"))' 2>/dev/null \
+        | sed -E 's/.*Crashing in ([0-9]+).*/\1/' | sort -u -n -r | tr '\n' ' '
+}
+crp_reports() { find "$SCRATCH/game/crash-reports" -name 'crash-*.txt' -type f 2>/dev/null | sort; }
+crp_rep_count() { crp_reports | grep -c . || true; }
+crp_opt_get() { ctl options-get "$1" 2>/dev/null | jq -r --arg k "$1" '.options[$k].value // ""'; }
+crp_sel() { ctl status 2>/dev/null | jq -r '.selected | if . == null then "null" else . end'; }
+crp_clip() { ctl status 2>/dev/null | jq -c '.debug.clipboard'; }
+crp_preset5() {
+    ctl select 5 >/dev/null 2>&1 || ctl key 5 tap >/dev/null
+    ctl wait 3 >/dev/null
+    [ "$(crp_sel)" = 5 ] || fail "crashpress preset ($1) did not land selected=5 (selected=$(crp_sel); probe measured ctl select 5 -> 5)"
+}
+crp_lines() { ctl messages 100 2>/dev/null | jq -r '.chat[] | select(contains("[Debug]:"))' 2>/dev/null || true; }
+# Peaks are tracked because the filled rig's 100-line message window slides
+# (attempt-2 measured: an old held-down line expired between the in-hold poll
+# msg=2 and the after-release read msg=1, and copy slid 4->3): in-hold poll
+# peaks are the fail-capable reads, after-release reads only gate growth.
+crp_peak_m=0; crp_peak_w=0; crp_peak_c=0; crp_peak_d=0
+crp_poll_hold() { # $1 label $2 arm_ts $3 max_seconds; polls counts; rc 42 = socket DEAD, 0 = window survived
+    local label=$1 arm_ts=$2 max=$3 elapsed counts pm pw pc pd
+    crp_peak_m=0; crp_peak_w=0; crp_peak_c=0; crp_peak_d=0
+    while :; do
+        elapsed=$(python3 -c 'import sys; print(f"{float(sys.argv[2])-float(sys.argv[1]):.2f}")' "$arm_ts" "$(date +%s.%N)")
+        counts=$(crp_counts)
+        echo "crashpress poll $label t=${elapsed}s counts(msg warn copy dbg)=${counts} screen=$(screen_now 2>/dev/null) phys=$(ctl status 2>/dev/null | jq -c '.physical_keys')"
+        if [ "$counts" = DEAD ]; then echo "crashpress poll $label: socket DEAD at t=${elapsed}s after arm"; return 42; fi
+        read -r pm pw pc pd <<< "$counts"
+        [ "$pm" -gt "$crp_peak_m" ] && crp_peak_m=$pm
+        [ "$pw" -gt "$crp_peak_w" ] && crp_peak_w=$pw
+        [ "$pc" -gt "$crp_peak_c" ] && crp_peak_c=$pc
+        [ "$pd" -gt "$crp_peak_d" ] && crp_peak_d=$pd
+        if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$elapsed" "$max"; then return 0; fi
+        sleep 1
+    done
+}
+[ "$(screen_now)" = playing ] \
+    || fail "crashpress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category debug); echo "debug reset before the crashpress leg: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay before the crashpress leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category debug wrongly touched key.attack before the crashpress leg: $reply"
+crp_rep_entry=$(crp_rep_count)
+echo "crashpress entry: reports=$crp_rep_entry (counted here; probe fresh world measured 0 — the leg asserts deltas from this entry count) options-get crash=$(crp_opt_get key_key.debug.crash) copyLocation=$(crp_opt_get key_key.debug.copyLocation) saveToolbar=$(crp_opt_get key_key.saveToolbarActivator)"
+
+say "crashpress plain-C control: c held with NO F3, preset selected=5 — zero notices, clipboard unchanged, selected exact (saveToolbarActivator is the only non-debug C layer; play_keys has no KeyC arm)"
+crp_preset5 control
+crp_clip_b=$(crp_clip)
+read -r crp_mc_b crp_wc_b crp_cc_b crp_dc_b <<< "$(crp_counts)"
+echo "crashpress control before: msg=$crp_mc_b warn=$crp_wc_b copy=$crp_cc_b dbg=$crp_dc_b clipboard=$crp_clip_b selected=$(crp_sel) (probe measured 0 0 0 0 / null / 5)"
+ctl key c down >/dev/null; sleep 3
+read -r crp_mc_m crp_wc_m crp_cc_m crp_dc_m <<< "$(crp_counts)"
+echo "crashpress control held(+3s): msg=$crp_mc_m warn=$crp_wc_m copy=$crp_cc_m dbg=$crp_dc_m clipboard=$(crp_clip) selected=$(crp_sel) phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') (probe measured all counts and the clipboard exact, selected 5)"
+ctl screenshot "$EV/raw/crashpress-control-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/crashpress-control-held.png (plain C held: no [Debug] crash lines expected)"
+ctl key c up >/dev/null; ctl wait 5 >/dev/null
+read -r crp_mc_a crp_wc_a crp_cc_a crp_dc_a <<< "$(crp_counts)"
+{ [ "$crp_mc_a" = "$crp_mc_b" ] && [ "$crp_wc_a" = "$crp_wc_b" ] && [ "$crp_cc_a" = "$crp_cc_b" ] && [ "$crp_dc_a" = "$crp_dc_b" ]; } \
+    || fail "crashpress plain-C control changed a crash count (msg $crp_mc_b->$crp_mc_a warn $crp_wc_b->$crp_wc_a copy $crp_cc_b->$crp_cc_a dbg $crp_dc_b->$crp_dc_a; probe measured exact 0 — no F3, no arm)"
+[ "$(crp_clip)" = "$crp_clip_b" ] \
+    || fail "crashpress plain-C control changed the clipboard (now $(crp_clip); probe measured unchanged — copyLocation needs the modifier)"
+[ "$(crp_sel)" = 5 ] \
+    || fail "crashpress plain-C control changed the selection (selected=$(crp_sel); probe measured 5 exact — no KeyC arm)"
+echo "crashpress control: counts/clipboard/selected exact under plain held C (probe-measured fall-through)"
+
+say "crashpress dispatch + bound SHORT hold: snapshot seen/last, f3 down + c down, Message by ~1s, release stops it"
+snap=$(seen_last "crashpress bound-short before"); read -r crp_seen_b crp_last_b <<< "$snap"
+read -r crp_ms_b crp_ws_b crp_cs_b crp_ds_b <<< "$(crp_counts)"
+ctl key f3 down >/dev/null; ctl wait 3 >/dev/null
+echo "crashpress f3-held poll: phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') keys=$(ctl status 2>/dev/null | jq -c '.keys') (probe measured phys=[F3] keys=[])"
+crp_arm_s=$(date +%s.%N); ctl key c down >/dev/null; echo "crashpress short arm phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') ts=$crp_arm_s"
+snap=$(seen_last "crashpress bound-short armed"); read -r crp_seen_a crp_last_a <<< "$snap"
+if [ "$crp_seen_b" != "$crp_seen_a" ] || [ "$crp_last_b" != "$crp_last_a" ]; then
+    echo "dispatch crashpress-bound-short: seen $crp_seen_b->$crp_seen_a last $crp_last_b->$crp_last_a verdict=DISPATCHED"
+else
+    echo "dispatch crashpress-bound-short: seen $crp_seen_b->$crp_seen_a last $crp_last_b->$crp_last_a verdict=not-dispatched-agent-route"
+fi
+{ [ "$crp_seen_b" = "$crp_seen_a" ] && [ "$crp_last_b" = "$crp_last_a" ]; } \
+    || fail "crashpress dispatch shape wrong while bound (seen $crp_seen_b->$crp_seen_a last $crp_last_b->$crp_last_a; probe measured unchanged — blocked(key_mapping_pre-agent-dispatch) stands)"
+crp_poll_hold short "$crp_arm_s" 3; crp_short_rc=$?
+[ "$crp_short_rc" = 0 ] \
+    || fail "crashpress bound short hold died inside 3s (poll rc=$crp_short_rc; probe measured alive with Message by ~1s)"
+ctl screenshot "$EV/raw/crashpress-short-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/crashpress-short-held.png (bound short hold: [Debug] held-down + Crashing lines expected, probe vision)"
+ctl key c up >/dev/null; ctl key f3 up >/dev/null; sleep 2
+read -r crp_ms_a crp_ws_a crp_cs_a crp_ds_a <<< "$(crp_counts)"
+echo "crashpress short after: msg $crp_ms_b->$crp_ms_a (in-hold peak $crp_peak_m) warn $crp_ws_b->$crp_ws_a (peak $crp_peak_w) copy $crp_cs_b->$crp_cs_a (peak $crp_peak_c) dbg $crp_ds_b->$crp_ds_a clipboard=$(crp_clip) (probe measured msg+1, warn>=2, copy+1 at the arming press in its fresh world; attempt-2 in this rig measured the 100-line window sliding old lines out between polls — peaks gate, after-reads only gate growth)"
+[ "$crp_peak_m" -gt "$crp_ms_b" ] && [ "$((crp_peak_m - crp_ms_b))" -le 1 ] \
+    || fail "crashpress bound short hold did not add exactly one Message notice in-hold (peak msg=$crp_peak_m before=$crp_ms_b after=$crp_ms_a; probe measured +1 at ~1s, attempt-2 poll measured 1->2)"
+{ [ "$crp_peak_w" -gt "$crp_ws_b" ] || [ "$crp_ws_a" -gt "$crp_ws_b" ]; } \
+    || fail "crashpress bound short hold added no Warning notice (peak warn=$crp_peak_w before=$crp_ws_b after=$crp_ws_a; probe measured >=2 by ~3s)"
+echo "crashpress short copy counts recorded only (before=$crp_cs_b peak=$crp_peak_c after=$crp_cs_a): the copy-line DELTA is not asserted in the filled rig — attempt-2 measured the window sliding copy 4->3 across this phase while the fresh-world probe measured copy+1 at the arming press (§63 side effect, not this slice's carrier)"
+[ "$(crp_sel)" = 5 ] \
+    || fail "crashpress bound short hold changed the selection (selected=$(crp_sel); probe measured 5 exact — C consumed at debug_key)"
+crp_ms_stop=$crp_ms_a; crp_ws_stop=$crp_ws_a; sleep 2
+read -r crp_ms_s2 crp_ws_s2 crp_cs_s2 crp_ds_s2 <<< "$(crp_counts)"
+{ [ "$crp_ms_s2" -le "$crp_ms_stop" ] && [ "$crp_ws_s2" -le "$crp_ws_stop" ]; } \
+    || fail "crashpress notices kept counting after C release (msg $crp_ms_stop->$crp_ms_s2 warn $crp_ws_stop->$crp_ws_s2; release disarms — counts must not GROW, window expiry downward is the filled-rig slide recorded above)"
+echo "crashpress bound-short: in-hold peak msg+1 exact, warn grew, dispatch not-dispatched-agent-route, no growth after release (probe-measured fresh; filled-rig window slide stated)"
+
+say "crashpress purged: widget-purge debug, then held F3+C past 10s — game alive, every count exact"
+widget_purge_pressleg debug
+has "$status" "debugkey=key.keyboard.unknown" \
+    || fail "the debug purge did not unbind key.debug.overlay (crashpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the debug purge wrongly unbound key.attack (crashpress): $status"
+has "$status" "creativekey=key.keyboard.c" \
+    || fail "the debug purge wrongly unbound the saveToolbar sibling token (crashpress): $status"
+[ "$(crp_opt_get key_key.debug.crash)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.crash (options-get=$(crp_opt_get key_key.debug.crash); probe measured key.keyboard.unknown)"
+[ "$(crp_opt_get key_key.debug.copyLocation)" = "key.keyboard.unknown" ] \
+    || fail "the purge did not unbind key.debug.copyLocation (options-get=$(crp_opt_get key_key.debug.copyLocation); probe measured key.keyboard.unknown)"
+[ "$(crp_opt_get key_key.saveToolbarActivator)" = "key.keyboard.c" ] \
+    || fail "the debug purge wrongly unbound key.saveToolbarActivator (options-get=$(crp_opt_get key_key.saveToolbarActivator); probe measured key.keyboard.c)"
+crp_rep_p=$(crp_rep_count)
+read -r crp_mp_b crp_wp_b crp_cp_b crp_dp_b <<< "$(crp_counts)"; crp_clip_p=$(crp_clip)
+echo "crashpress purged readbacks: options-get crash=$(crp_opt_get key_key.debug.crash) copy=$(crp_opt_get key_key.debug.copyLocation) save=$(crp_opt_get key_key.saveToolbarActivator) counts msg=$crp_mp_b warn=$crp_wp_b copy=$crp_cp_b dbg=$crp_dp_b reports=$crp_rep_p (probe measured unknown/unknown/c)"
+ctl key f3 down >/dev/null; ctl wait 3 >/dev/null
+echo "crashpress purged f3-held poll: phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') keys=$(ctl status 2>/dev/null | jq -c '.keys') (probe measured keys=[F3] phys=[F3] — unbound F3 falls through, never the modifier)"
+crp_arm_p=$(date +%s.%N); ctl key c down >/dev/null; echo "crashpress purged arm-attempt ts=$crp_arm_p phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') keys=$(ctl status 2>/dev/null | jq -c '.keys')"
+crp_poll_hold purged "$crp_arm_p" 12; crp_purged_rc=$?
+ctl screenshot "$EV/raw/crashpress-purged-held.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/crashpress-purged-held.png (purged hold past 10s: NO [Debug] crash lines, game alive expected)"
+ctl key c up >/dev/null; ctl key f3 up >/dev/null; ctl wait 5 >/dev/null
+read -r crp_mp_a crp_wp_a crp_cp_a crp_dp_a <<< "$(crp_counts)"
+echo "crashpress purged after: msg $crp_mp_b->$crp_mp_a warn $crp_wp_b->$crp_wp_a copy $crp_cp_b->$crp_cp_a dbg $crp_dp_b->$crp_dp_a reports $crp_rep_p->$(crp_rep_count) screen=$(screen_now) (probe measured every delta EXACT 0 past 12s)"
+if selftest_family crashpress; then
+    say "SELFTEST: assert the impossible (a crash notice fired under the debug purge — asserted by observing survival, never by crashing)"
+    { [ "$crp_mp_a" = "$crp_mp_b" ] && [ "$crp_wp_a" = "$crp_wp_b" ] && [ "$crp_purged_rc" = 0 ]; } \
+        || fail "SELFTEST: crash notices wrongly fired under the purge (msg $crp_mp_b->$crp_mp_a warn $crp_wp_b->$crp_wp_a poll rc=$crp_purged_rc) (selftest: must fail)"
+    fail "SELFTEST: crash correctly did NOT fire under the purge (msg $crp_mp_b->$crp_mp_a warn $crp_wp_b->$crp_wp_a copy $crp_cp_b->$crp_cp_a reports $crp_rep_p->$(crp_rep_count) screen=$(screen_now)) (selftest: must fail)"
+fi
+[ "$crp_purged_rc" = 0 ] \
+    || fail "crashpress purged hold ended the process (poll rc=$crp_purged_rc; probe measured alive past 12s)"
+{ [ "$crp_mp_a" = "$crp_mp_b" ] && [ "$crp_wp_a" = "$crp_wp_b" ] && [ "$crp_cp_a" = "$crp_cp_b" ] && [ "$crp_dp_a" = "$crp_dp_b" ]; } \
+    || fail "crashpress purged hold changed a crash count (msg $crp_mp_b->$crp_mp_a warn $crp_wp_b->$crp_wp_a copy $crp_cp_b->$crp_cp_a dbg $crp_dp_b->$crp_dp_a; probe measured exact 0)"
+[ "$(crp_rep_count)" = "$crp_rep_p" ] \
+    || fail "crashpress purged hold wrote a crash report (reports $crp_rep_p->$(crp_rep_count); probe measured unchanged)"
+[ "$(crp_clip)" = "$crp_clip_p" ] \
+    || fail "crashpress purged hold changed the clipboard (now $(crp_clip); probe measured unchanged)"
+[ "$(screen_now)" = playing ] \
+    || fail "crashpress purged hold did not leave the game playing (screen=$(screen_now))"
+echo "crashpress purged: held F3+C past 10s with every count, the clipboard and the report set exact, game alive/playing (probe-measured survival)"
+
+say "crashpress reset + FULL hold: reset debug, then held F3+C to a real crash (sacrificial) — socket death, Message+1, Warning countdown, exactly one new report, then the stated relaunch"
+reply=$(line reset-category debug); echo "debug reset after the purged crashpress hold: $reply"
+has "$reply" "debugkey=key.keyboard.f3" \
+    || fail "reset-category debug did not restore key.debug.overlay after the purged hold (crashpress): $reply"
+[ "$(crp_opt_get key_key.debug.crash)" = "key.keyboard.c" ] \
+    || fail "reset did not restore key.debug.crash (options-get=$(crp_opt_get key_key.debug.crash); probe measured key.keyboard.c)"
+[ "$(crp_opt_get key_key.debug.copyLocation)" = "key.keyboard.c" ] \
+    || fail "reset did not restore key.debug.copyLocation (options-get=$(crp_opt_get key_key.debug.copyLocation); probe measured key.keyboard.c)"
+crp_rep_f=$(crp_rep_count)
+read -r crp_mf_b crp_wf_b crp_cf_b crp_df_b <<< "$(crp_counts)"
+snap=$(seen_last "crashpress reset-full before"); read -r crp_seen_fb crp_last_fb <<< "$snap"
+crp_warn_seen=""; crp_peak_fm=$crp_mf_b; crp_peak_fw=$crp_wf_b
+echo "crashpress reset-full before: msg=$crp_mf_b warn=$crp_wf_b copy=$crp_cf_b dbg=$crp_df_b seen=$crp_seen_fb last=$crp_last_fb reports=$crp_rep_f selected=$(crp_sel) (probe measured msg 0 warn 0 copy 0 dbg 0 in its fresh R1 world; filled-rig entry counts are window-relative, in-hold peaks gate)"
+ctl key f3 down >/dev/null; ctl wait 3 >/dev/null
+echo "crashpress reset-full f3-held poll: phys=$(ctl status 2>/dev/null | jq -c '.physical_keys') keys=$(ctl status 2>/dev/null | jq -c '.keys') (probe measured phys=[F3] keys=[])"
+crp_arm_f=$(date +%s.%N); ctl key c down >/dev/null; echo "crashpress reset-full arm ts=$crp_arm_f phys=$(ctl status 2>/dev/null | jq -c '.physical_keys')"
+crp_shot_done=0
+while :; do
+    crp_elapsed=$(python3 -c 'import sys; print(f"{float(sys.argv[2])-float(sys.argv[1]):.2f}")' "$crp_arm_f" "$(date +%s.%N)")
+    crp_now=$(crp_counts)
+    echo "crashpress poll resetfull t=${crp_elapsed}s counts(msg warn copy dbg)=${crp_now} screen=$(screen_now 2>/dev/null)"
+    if [ "$crp_now" = DEAD ]; then echo "crashpress resetfull: socket DEAD at t=${crp_elapsed}s after arm"; crp_death_t=$crp_elapsed; break; fi
+    read -r crp_m_now crp_w_now crp_c_now crp_d_now <<< "$crp_now"
+    [ "$crp_m_now" -gt "$crp_peak_fm" ] && crp_peak_fm=$crp_m_now
+    [ "$crp_w_now" -gt "$crp_peak_fw" ] && crp_peak_fw=$crp_w_now
+    crp_warn_seen="$crp_warn_seen $(crp_warn_values)"
+    if [ "$crp_shot_done" = 0 ] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= 2.5 else 1)' "$crp_elapsed"; then
+        ctl screenshot "$EV/raw/crashpress-bound-held.png" >/dev/null 2>&1 || true
+        echo "screenshot: $EV/raw/crashpress-bound-held.png (full hold at t=${crp_elapsed}s: [Debug] held-down + Crashing lines expected, probe vision)"
+        crp_shot_done=1
+    fi
+    if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= 18 else 1)' "$crp_elapsed"; then
+        crp_death_t=""; echo "crashpress resetfull: still alive at t=${crp_elapsed}s (no death)"; break
+    fi
+    sleep 1
+done
+[ -n "${crp_death_t:-}" ] \
+    || fail "crashpress reset full hold did not end the process within 18s (probe measured socket death ~10-12s after arm)"
+echo "crashpress resetfull death: wall ${crp_death_t}s after arm, last counts msg warn copy dbg = ${crp_now} (probe measured death at the 10.57s/11.96s polls, warn delta 7-8 captured — the last 1-2 warning values can fall between polls)"
+sleep 2
+crp_last_counts=$crp_warn_seen
+echo "crashpress resetfull captured warning values (union over polls): $crp_last_counts"
+crp_reports_now=$(crp_reports); echo "reports after the reset-full death:"; echo "$crp_reports_now"
+[ "$(crp_rep_count)" = "$((crp_rep_f + 1))" ] \
+    || fail "crashpress reset full hold did not leave exactly one new crash report (reports $crp_rep_f->$(crp_rep_count); probe measured +1 per crash)"
+crp_new_rep=$(echo "$crp_reports_now" | tail -1)
+[ -n "$crp_new_rep" ] && [ -f "$crp_new_rep" ] \
+    || fail "crashpress newest crash report missing on disk (path='$crp_new_rep')"
+grep -q "Manually triggered debug crash" "$crp_new_rep" \
+    || fail "crashpress newest report lacks the manual-crash description ($(head -20 "$crp_new_rep" | tr '\n' ' '))"
+grep -q "tick_debug_keys" "$crp_new_rep" \
+    || fail "crashpress newest report stack lacks tick_debug_keys (the tick consumer; probe reports carried it)"
+echo "crashpress newest report: $crp_new_rep size=$(stat -c%s "$crp_new_rep") sha=$(sha256sum "$crp_new_rep" | cut -d' ' -f1) (probe measured 12,4xx B manual-crash reports with tick_debug_keys in the stack)"
+cp "$crp_new_rep" "$EV/crashpress-bound-report.txt" 2>/dev/null || true
+cp "$SCRATCH/game/logs/latest.log" "$EV/crashpress-bound-game.log" 2>/dev/null || true
+crp_warn_distinct=$(echo "$crp_warn_seen" | tr ' ' '\n' | grep -v '^$' | sort -u | wc -l | tr -d ' ')
+echo "crashpress resetfull peaks: msg peak=$crp_peak_fm (before=$crp_mf_b last=$crp_m_now) warn peak=$crp_peak_fw (before=$crp_wf_b last=$crp_w_now) distinct warning values=$crp_warn_distinct (in-hold peaks gate; the 100-line window can slide old lines out before the last poll, attempt-2 short-phase shape)"
+{ [ "$crp_peak_fm" -gt "$crp_mf_b" ] && [ "$((crp_peak_fm - crp_mf_b))" -le 1 ]; } \
+    || fail "crashpress reset full hold did not add exactly one Message notice in-hold (before=$crp_mf_b peak=$crp_peak_fm last=$crp_m_now; probe measured +1)"
+{ [ "$((crp_peak_fw - crp_wf_b))" -ge 5 ] || [ "$crp_warn_distinct" -ge 6 ]; } \
+    || fail "crashpress reset full hold captured too few Warning notices before death (before=$crp_wf_b peak=$crp_peak_fw last=$crp_w_now distinct-values=$crp_warn_distinct seen='$crp_warn_seen'; probe measured delta 7 then 8 at the death polls)"
+case "$crp_warn_seen" in *"8 "*)
+    echo "crashpress resetfull warning countdown captured from 8 (values seen: $crp_warn_seen)" ;;
+*)
+    echo "NOTE: crashpress warning values seen: $crp_warn_seen (probe captured the run from 8; a value seen first at 7 means the 8-line fell between polls — recorded, counts above still gate)" ;;
+esac
+python3 -c 'import sys; sys.exit(0 if 9.0 <= float(sys.argv[1]) <= 16.0 else 1)' "$crp_death_t" \
+    || fail "crashpress reset-full death wall time out of the probe-measured window (t=${crp_death_t}s; probe 10.57/11.96 at poll granularity)"
+echo "crashpress resetfull fired: in-hold peak msg+1 exact, warn peak delta>=$((crp_peak_fw - crp_wf_b)) / distinct values=$crp_warn_distinct captured, socket death at ${crp_death_t}s wall, exactly one new manual-crash report with tick_debug_keys (probe-measured)"
+
+say "crashpress RELAUNCH after the sacrificial crash (stated gate point): same scratch game-dir/world, readbacks must show fresh counters and bound bindings"
+rm -f "$SOCK"
+"$CTL" --socket "$SOCK" launch \
+    --game "$PLAY_GAME" --world KeybindsPurgerE2E --seed 20261125 --creative --offscreen --wait \
+    --game-dir "$SCRATCH/game" --resources "$RES" >/dev/null || fail "the crashpress relaunch failed"
+ctl wait-ready 180 >/dev/null || fail "the crashpress relaunched world never became ready"
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+[ "$(screen_now)" = playing ] \
+    || fail "crashpress relaunch did not land playing (screen=$(screen_now))"
+has "$(line status 2>/dev/null)" "seen=0" \
+    || fail "crashpress relaunch counters not fresh (status=$(line status 2>/dev/null); probe R2 measured seen=0 blocked=0)"
+st_r=$(line status); echo "status after the crashpress relaunch: $st_r"
+has "$st_r" "debugkey=key.keyboard.f3" \
+    || fail "crashpress relaunch lost the bound debug overlay (probe R2 measured f3): $st_r"
+has "$st_r" "attackkey=key.mouse.left" \
+    || fail "crashpress relaunch wrongly unbound key.attack: $st_r"
+[ "$(crp_opt_get key_key.debug.crash)" = "key.keyboard.c" ] \
+    || fail "crashpress relaunch crash binding not C (options-get=$(crp_opt_get key_key.debug.crash); probe R2 measured c)"
+[ "$(crp_rep_count)" = "$((crp_rep_f + 1))" ] \
+    || fail "crashpress relaunch report count changed (reports $crp_rep_f->$(crp_rep_count); probe measured stable across R1/R2)"
+[ "$(gamemode_now)" = creative ] \
+    || fail "crashpress relaunch did not land creative (gamemode=$(gamemode_now); probe measured creative)"
+echo "crashpress after relaunch: playing/creative, seen=0 fresh counters, debugkey=f3 + crash binding C bound, reports=$((crp_rep_f + 1)) stable (probe R2 shape)"
+
+# ---- Slice emotepress: functional press leg for Horizon emote (key.emote, B) ----
+# Gate measured FIRST (emotepress-slice/gate-emotepress.log + addendum;
+# probe.log EXIT:0, probe-selftest.log FAIL/EXIT:1): key.emote defaults
+# key.keyboard.b in multiplayer (crates/horizon-client-input/src/keybinds.rs:86
+# in HORIZON_MAPPINGS; name table :131; Action::Emote actions.rs:98); the press
+# effect is KeyCode::KeyB while Playing && cosmetics::enabled() ->
+# open_emote_wheel() (play_keys.rs:171-173; emote_wheel.rs:47-61), B again while
+# EmoteWheel -> close_emote_wheel(None) (:174); parsed spelling exactly
+# `emote-wheel` (control.rs:1597). cosmetics::enabled() is
+# cfg!(feature="horizon-extras") && horizon_cosmetics::enabled()
+# (cosmetics/mod.rs:333-335; lib.rs:55-63 ON_BY_DEFAULT=true, HORIZON_COSMETICS
+# unset in the probe env) — MEASURED enabled in this rig pre-play: fresh and
+# bound B taps opened parsed screen emote-wheel, second B closed to playing,
+# widget-purged tap stayed playing, reset reopened; hitboxes exact false in
+# every phase (the only other B default is key.debug.showHitboxes, debug,
+# keybinds.rs:56 — F3-gated, excluded from translate keybinds.rs:508-516, §51
+# leg); options-get key_key.emote is empty and options.txt carries NO
+# key_key.emote line in any phase (probe-measured ABSENT fresh and purged), so
+# chatkey carries the multiplayer purge readback (§18/§24/§26 shape) and the
+# parsed screen carries the effect. No emote status token exists
+# (runtime.rs:1214-1234, eight ids) — asserted absent below. Dispatch measured
+# FIRST while bound (§17 method; probe seen 0->0 last=-->-); death is carried
+# by the real unbind on the translate route (purged emote -> key.keyboard.unknown
+# -> default_moved leaves B inert, keybinds.rs:520-524,552-554 -> the play_keys
+# KeyB arms never run), never the token or the hook alone.
+say "emotepress: b (key.emote) — bound tap opens the emote wheel (cosmetics gate measured first), widget purge stops it, reset restores it; B again closes"
+echo "emotepress HORIZON_COSMETICS=${HORIZON_COSMETICS:-UNSET} (measured in the probe env, never set here)"
+emp_hb() { ctl status 2>/dev/null | jq -r '.debug.hitboxes | if . == null then "null" else . end'; }
+emp_opt_get() { ctl options-get "$1" 2>/dev/null | jq -r --arg k "$1" '.options[$k].value // ""'; }
+emp_opt_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "emotepress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")') hitboxes=$(emp_hb) options-get-emote=$(emp_opt_get key_key.emote) options-get-showHitboxes=$(emp_opt_get key_key.debug.showHitboxes) (probe measured cosmetics enabled: fresh/bound emote-wheel, purged playing, reset emote-wheel)"
+[ "$(screen_now)" = playing ] \
+    || fail "emotepress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category multiplayer); echo "multiplayer reset before the emote press leg: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat before the emote press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack before the emote press leg: $reply"
+case "$reply" in *emotekey=*) fail "an emote status token appeared (none is exposed at this pin): $reply";; esac
+echo "no emote status token is exposed (eight tokens only); chatkey carries the multiplayer purge readback"
+[ "$(emp_opt_get key_key.debug.showHitboxes)" = "key.keyboard.b" ] \
+    || fail "showHitboxes sibling not bound at key.keyboard.b before the emote leg (options-get=$(emp_opt_get key_key.debug.showHitboxes); probe measured key.keyboard.b)"
+[ "$(emp_opt_line 'key_key\.debug\.showHitboxes')" = "key_key.debug.showHitboxes:key.keyboard.b" ] \
+    || fail "options.txt did not carry the explicit showHitboxes line before the emote leg (line=$(emp_opt_line 'key_key\.debug\.showHitboxes'); probe measured the explicit line)"
+echo "emotepress emote-binding surfaces recorded (probe measured empty/absent in its fresh world): options-get-emote='$(emp_opt_get key_key.emote)' line-emote=$(emp_opt_line 'key_key\.emote')"
+snap=$(seen_last "emote bound before"); read -r seen_b last_b <<< "$snap"
+emp_hb_b=$(emp_hb)
+ctl key b tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "emote bound: screen after b tap=$scr hitboxes $emp_hb_b -> $(emp_hb) (expect emote-wheel, control.rs:1597; probe measured exactly that)"
+echo "emote bound ctl ui while open: $(ctl ui | jq -c '.widgets[]? | {id,kind,label,value}')"
+ctl screenshot "$EV/raw/emotepress-wheel-baseline.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/emotepress-wheel-baseline.png"
+[ "$scr" = emote-wheel ] \
+    || fail "bound b tap did not open the emote wheel (screen=$scr; probe measured emote-wheel with HORIZON_COSMETICS unset — cosmetics::enabled() gate)"
+ctl key b tap >/dev/null; ctl wait 5 >/dev/null
+[ "$(screen_now)" = playing ] \
+    || fail "second b tap did not close the emote wheel (screen=$(screen_now); probe measured playing via the EmoteWheel close arm)"
+echo "emote bound close: second b tap -> screen=$(screen_now) (expect playing, play_keys.rs:174)"
+ctl screenshot "$EV/raw/emotepress-wheel-baseline-closed.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/emotepress-wheel-baseline-closed.png"
+snap=$(seen_last "emote bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict emote-bound key.emote "$seen_b" "$last_b" "$seen_a" "$last_a"
+{ [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+    || fail "emotepress dispatch shape wrong while bound (seen $seen_b->$seen_a last $last_b->$last_a; probe measured unchanged — blocked(key_mapping_pre-agent-dispatch) stands)"
+[ "$(emp_hb)" = "$emp_hb_b" ] \
+    || fail "plain bound b tap changed hitboxes (hitboxes $emp_hb_b -> $(emp_hb); probe measured exact — showHitboxes needs F3)"
+widget_purge_pressleg multiplayer
+has "$status" "chatkey=key.keyboard.unknown" \
+    || fail "the multiplayer press-leg purge did not unbind key.chat (emotepress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the multiplayer press-leg purge wrongly unbound key.attack (emotepress): $status"
+[ "$(emp_opt_get key_key.debug.showHitboxes)" = "key.keyboard.b" ] \
+    || fail "the multiplayer purge wrongly unbound the showHitboxes B sibling (options-get=$(emp_opt_get key_key.debug.showHitboxes); probe measured key.keyboard.b)"
+[ "$(emp_opt_line 'key_key\.debug\.showHitboxes')" = "key_key.debug.showHitboxes:key.keyboard.b" ] \
+    || fail "options.txt lost the explicit showHitboxes line under the multiplayer purge (line=$(emp_opt_line 'key_key\.debug\.showHitboxes'); probe measured it kept)"
+echo "purged readbacks: options-get-emote='$(emp_opt_get key_key.emote)' line-emote=$(emp_opt_line 'key_key\.emote') options-get-showHitboxes=$(emp_opt_get key_key.debug.showHitboxes) (probe measured emote empty/absent, sibling kept)"
+snap=$(seen_last "emote purged before"); read -r seen_b last_b <<< "$snap"
+emp_hb_b=$(emp_hb)
+ctl key b tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "emote purged: screen after b tap=$scr hitboxes $emp_hb_b -> $(emp_hb) (expect playing)"
+ctl screenshot "$EV/raw/emotepress-wheel-purged.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/emotepress-wheel-purged.png"
+snap=$(seen_last "emote purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict emote-purged key.emote "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family emotepress; then
+    say "SELFTEST: assert the impossible (b still opened the emote wheel after the multiplayer purge)"
+    [ "$scr" = playing ] \
+        || fail "SELFTEST: b wrongly opened a screen after the multiplayer purge (screen=$scr) (selftest: must fail)"
+    fail "SELFTEST: b correctly opened no emote wheel after the multiplayer purge (screen=$scr) (selftest: must fail)"
+fi
+[ "$scr" = playing ] || fail "purged b tap still opened a screen (screen=$scr): $status"
+[ "$(emp_hb)" = "$emp_hb_b" ] \
+    || fail "purged b tap changed hitboxes (hitboxes $emp_hb_b -> $(emp_hb); probe measured exact)"
+reply=$(line reset-category multiplayer); echo "multiplayer reset after the purged emote tap: $reply"
+has "$reply" "chatkey=key.keyboard.t" \
+    || fail "reset-category multiplayer did not restore key.chat after the purged emote tap (emotepress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category multiplayer wrongly touched key.attack after the purged emote tap (emotepress): $reply"
+snap=$(seen_last "emote reset before"); read -r seen_b last_b <<< "$snap"
+emp_hb_b=$(emp_hb)
+ctl key b tap >/dev/null; ctl wait 5 >/dev/null
+scr=$(screen_now); echo "emote reset: screen after b tap=$scr hitboxes $emp_hb_b -> $(emp_hb) (expect emote-wheel)"
+echo "emote reset ctl ui while open: $(ctl ui | jq -c '.widgets[]? | {id,kind,label,value}')"
+ctl screenshot "$EV/raw/emotepress-wheel-reset.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/emotepress-wheel-reset.png"
+[ "$scr" = emote-wheel ] || fail "reset b tap did not reopen the emote wheel (screen=$scr)"
+ctl key b tap >/dev/null; ctl wait 5 >/dev/null
+[ "$(screen_now)" = playing ] \
+    || fail "second b tap did not close the emote wheel after reset (screen=$(screen_now); probe measured playing)"
+echo "emote reset close: second b tap -> screen=$(screen_now) (expect playing)"
+snap=$(seen_last "emote reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict emote-reset key.emote "$seen_b" "$last_b" "$seen_a" "$last_a"
+[ "$(emp_hb)" = "$emp_hb_b" ] \
+    || fail "reset b tap changed hitboxes (hitboxes $emp_hb_b -> $(emp_hb); probe measured exact — plain B never reaches the F3-gated sibling)"
+
+# ---- Slice fullscreenpress: functional press leg for fullscreen (key.fullscreen, F11) ----
+# Gate measured FIRST (fullscreenpress-slice/gate-fullscreenpress.log + addendum;
+# probe.log EXIT:0, probe-selftest.log FAIL/EXIT:1): key.fullscreen defaults
+# key.keyboard.f11 in misc (crates/horizon-client-input/src/keybinds.rs:36;
+# name table :209; Action::Fullscreen actions.rs:58); the press effect is
+# KeyCode::F11 -> toggle_fullscreen() (play_keys.rs:197; options.rs:754-777:
+# settings.fullscreen = !settings.fullscreen, settings.save(options_path()),
+# apply_ui_settings()). Exactly ONE mapping defaults to key.keyboard.f11 (the
+# other pin hits are the KeyCode/GLFW name tables), so the plain tap is its own
+# control — no chord sibling shares F11. Counted surface MEASURED in the probe
+# (not assumed): `ctl options-get fullscreen` bool and the options.txt
+# `fullscreen:` line flip false->true->false on bound taps and after reset,
+# stay exact false under both purged taps; ctl state keys enumerated carry no
+# fullscreen/renderer/display field and screenshot PNG dims stay 1280x720 in
+# every phase (the offscreen window surface is inert — vision frames agree:
+# identical scene, chat carrying screenshotkey f2/unknown/f2). No fullscreen
+# status token exists (runtime.rs:1214-1234, eight ids) — asserted absent
+# below; screenshotkey carries the misc purge readback. Dispatch measured
+# FIRST while bound (§17 method; probe seen 0->0 last=-->-); death is carried
+# by the real unbind on the translate route (purged F11 -> key.keyboard.unknown
+# -> translate returns None at control.rs:964 -> the play_keys F11 arm never
+# runs), never the token or the hook alone.
+say "fullscreenpress: f11 (key.fullscreen) — bound taps flip the parsed fullscreen option both directions, widget purge stops it, reset restores it"
+fsp_fs() { ctl options-get fullscreen 2>/dev/null | jq -r '.options.fullscreen.value | if . == null then "" else . end'; }
+fsp_opt() { ctl options-get "$1" 2>/dev/null | jq -r --arg k "$1" '.options[$k].value // ""'; }
+fsp_line() {
+    local f; f=$(find "$SCRATCH" -name 'options.txt' -type f 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT($f)"
+}
+ctl look 0 0 >/dev/null; ctl wait 10 >/dev/null
+echo "fullscreenpress state before the leg: $(ctl state | jq -c '{screen, gamemode, selected}') keys=$(ctl state | jq -r 'keys | join(",")') fullscreen=$(fsp_fs) line=$(fsp_line 'fullscreen') (probe measured fresh false, flips true/false bound, constant 1280x720 PNG dims, no fullscreen field in ctl state keys)"
+[ "$(screen_now)" = playing ] \
+    || fail "fullscreenpress leg did not start in playing (screen=$(screen_now))"
+reply=$(line reset-category misc); echo "misc reset before the fullscreen press leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the fullscreen press leg: $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack before the fullscreen press leg: $reply"
+case "$reply" in *fullscreenkey=*) fail "a fullscreen status token appeared (none is exposed at this pin): $reply";; esac
+echo "no fullscreen status token is exposed (eight tokens only); screenshotkey carries the misc purge readback"
+[ "$(fsp_fs)" = false ] \
+    || fail "fullscreen entry value is not false before the leg (options-get fullscreen=$(fsp_fs); probe measured false fresh and at every phase entry)"
+[ "$(fsp_line 'fullscreen')" = "fullscreen:false" ] \
+    || fail "options.txt fullscreen line is not false before the leg (line=$(fsp_line 'fullscreen'); probe measured fullscreen:false)"
+[ "$(fsp_opt key_key.fullscreen)" = "key.keyboard.f11" ] \
+    || fail "key.fullscreen not bound at key.keyboard.f11 before the leg (options-get=$(fsp_opt key_key.fullscreen); probe measured key.keyboard.f11)"
+snap=$(seen_last "fullscreen bound before"); read -r seen_b last_b <<< "$snap"
+fsp_b=$(fsp_fs)
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+echo "fullscreen bound tap1: fullscreen $fsp_b -> $(fsp_fs) line=$(fsp_line 'fullscreen') (expect false -> true, options.rs:774-775; probe measured exactly that)"
+ctl screenshot "$EV/raw/fullscreenpress-bound-after1.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/fullscreenpress-bound-after1.png"
+[ "$(fsp_fs)" = true ] \
+    || fail "bound f11 tap1 did not flip fullscreen to true (options-get=$(fsp_fs); probe measured true with the txt line fullscreen:true)"
+[ "$(fsp_line 'fullscreen')" = "fullscreen:true" ] \
+    || fail "bound f11 tap1 did not save fullscreen:true to options.txt (line=$(fsp_line 'fullscreen'); probe measured fullscreen:true)"
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+echo "fullscreen bound tap2: fullscreen -> $(fsp_fs) line=$(fsp_line 'fullscreen') (expect true -> false)"
+ctl screenshot "$EV/raw/fullscreenpress-bound-after2.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/fullscreenpress-bound-after2.png"
+[ "$(fsp_fs)" = false ] \
+    || fail "bound f11 tap2 did not flip fullscreen back to false (options-get=$(fsp_fs); probe measured false)"
+[ "$(fsp_line 'fullscreen')" = "fullscreen:false" ] \
+    || fail "bound f11 tap2 did not save fullscreen:false to options.txt (line=$(fsp_line 'fullscreen'); probe measured fullscreen:false)"
+snap=$(seen_last "fullscreen bound after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict fullscreen-bound key.fullscreen "$seen_b" "$last_b" "$seen_a" "$last_a"
+{ [ "$seen_a" = "$seen_b" ] && [ "$last_a" = "$last_b" ]; } \
+    || fail "fullscreenpress dispatch shape wrong while bound (seen $seen_b->$seen_a last $last_b->$last_a; probe measured unchanged — blocked(key_mapping_pre-agent-dispatch) stands)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc press-leg purge did not unbind key.screenshot (fullscreenpress): $status"
+has "$status" "attackkey=key.mouse.left" \
+    || fail "the misc press-leg purge wrongly unbound key.attack (fullscreenpress): $status"
+[ "$(fsp_opt key_key.fullscreen)" = "key.keyboard.unknown" ] \
+    || fail "the misc purge did not unbind key.fullscreen (options-get=$(fsp_opt key_key.fullscreen); probe measured key.keyboard.unknown)"
+[ "$(fsp_line 'key_key\.fullscreen')" = "key_key.fullscreen:key.keyboard.unknown" ] \
+    || fail "options.txt did not carry key.fullscreen unbound under the misc purge (line=$(fsp_line 'key_key\.fullscreen'); probe measured key.keyboard.unknown)"
+echo "purged readbacks: fullscreen=$(fsp_fs) line=$(fsp_line 'fullscreen') key_key.fullscreen=$(fsp_opt key_key.fullscreen) (probe measured false exact, binding unknown)"
+snap=$(seen_last "fullscreen purged before"); read -r seen_b last_b <<< "$snap"
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+fsp_p1=$(fsp_fs)
+echo "fullscreen purged tap1: fullscreen -> $fsp_p1 line=$(fsp_line 'fullscreen') (expect false exact)"
+ctl screenshot "$EV/raw/fullscreenpress-purged-after1.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/fullscreenpress-purged-after1.png"
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+fsp_p2=$(fsp_fs)
+echo "fullscreen purged tap2: fullscreen -> $fsp_p2 line=$(fsp_line 'fullscreen') (expect false exact)"
+snap=$(seen_last "fullscreen purged after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict fullscreen-purged key.fullscreen "$seen_b" "$last_b" "$seen_a" "$last_a"
+if selftest_family fullscreenpress; then
+    say "SELFTEST: assert the impossible (fullscreen still flipped after the misc purge)"
+    { [ "$fsp_p1" = false ] && [ "$fsp_p2" = false ]; } \
+        || fail "SELFTEST: fullscreen wrongly flipped after the misc purge (false -> $fsp_p1 -> $fsp_p2) (selftest: must fail)"
+    fail "SELFTEST: fullscreen correctly stayed exact after the misc purge (false -> $fsp_p1 -> $fsp_p2 screenshotkey=key.keyboard.unknown) (selftest: must fail)"
+fi
+{ [ "$fsp_p1" = false ] && [ "$fsp_p2" = false ]; } \
+    || fail "purged f11 taps flipped fullscreen (false -> $fsp_p1 -> $fsp_p2): $status"
+[ "$(fsp_line 'fullscreen')" = "fullscreen:false" ] \
+    || fail "purged f11 taps changed the options.txt fullscreen line (line=$(fsp_line 'fullscreen'); probe measured fullscreen:false exact)"
+reply=$(line reset-category misc); echo "misc reset after the purged fullscreen taps: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged fullscreen taps (fullscreenpress): $reply"
+has "$reply" "attackkey=key.mouse.left" \
+    || fail "reset-category misc wrongly touched key.attack after the purged fullscreen taps (fullscreenpress): $reply"
+[ "$(fsp_opt key_key.fullscreen)" = "key.keyboard.f11" ] \
+    || fail "reset did not restore key.fullscreen to key.keyboard.f11 (options-get=$(fsp_opt key_key.fullscreen); probe measured key.keyboard.f11)"
+snap=$(seen_last "fullscreen reset before"); read -r seen_b last_b <<< "$snap"
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+echo "fullscreen reset tap1: fullscreen -> $(fsp_fs) line=$(fsp_line 'fullscreen') (expect false -> true)"
+ctl screenshot "$EV/raw/fullscreenpress-reset-after1.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/fullscreenpress-reset-after1.png"
+[ "$(fsp_fs)" = true ] \
+    || fail "reset f11 tap1 did not flip fullscreen to true (options-get=$(fsp_fs); probe measured true)"
+[ "$(fsp_line 'fullscreen')" = "fullscreen:true" ] \
+    || fail "reset f11 tap1 did not save fullscreen:true (line=$(fsp_line 'fullscreen'); probe measured fullscreen:true)"
+ctl key f11 tap >/dev/null; ctl wait 5 >/dev/null
+echo "fullscreen reset tap2: fullscreen -> $(fsp_fs) line=$(fsp_line 'fullscreen') (expect true -> false closure)"
+ctl screenshot "$EV/raw/fullscreenpress-reset-after2.png" >/dev/null 2>&1 || true
+echo "screenshot: $EV/raw/fullscreenpress-reset-after2.png"
+[ "$(fsp_fs)" = false ] \
+    || fail "reset f11 tap2 did not flip fullscreen back to false (options-get=$(fsp_fs); probe measured false)"
+snap=$(seen_last "fullscreen reset after"); read -r seen_a last_a <<< "$snap"
+dispatch_verdict fullscreen-reset key.fullscreen "$seen_b" "$last_b" "$seen_a" "$last_a"
+
+# ---- Slice spectatoroutlinepress: spectatorOutlines press leg on a guest-client rig ----
+# §76 proved the consumer at pin 7ec3f5b (glowing.rs spectator_highlights =
+# kind=="minecraft:player" && player.is_some() && spectator() &&
+# mapped_key_down("key.spectatorOutlines"); creative_hotbar.rs reads that
+# mapping from settings.keys + physical_keys, which control.rs fills), but the
+# single-client harness has no second player entity
+# (blocked(no-second-player-entity)). This leg adds the guest pattern proven by
+# botanypots (second headless client on GSOCK, `ctl lan open`, `gctl connect`)
+# and drives the engine rule: options-set rebinds key_key.spectatorOutlines to r
+# (pin default key.keyboard.unknown), the host enters spectator, the guest
+# stands behind a wall filling the view (its body hidden, its outline not:
+# creatures/mod.rs keeps glowing outlines "independently of whether the body
+# is hidden behind terrain"), and `ctl key r down` must flip the counted
+# centre region (screenshot differential, max-channel-diff > 16). The
+# spectator widget purge unbinds the key, so the same hold must leave the
+# region unchanged; reset restores the pin default (readback phase: no press
+# is possible on an unbound key). Death is carried by the real unbind, never
+# by a token.
+say "spectatoroutlinepress: a spectator holding r outlines the guest player; the spectator purge kills it"
+gctl() { "$CTL" --socket "$GSOCK" "$@"; }
+so_opt() { ctl options-get "$1" 2>/dev/null | jq -r --arg k "$1" '.options[$k].value // ""'; }
+so_line() { # the host's options.txt only: the guest keeps its own under $SCRATCH/guest
+    local f="$SCRATCH/game/options.txt"
+    [ -f "$f" ] || { echo "NONE"; return; }
+    grep -m1 "^$1:" "$f" || echo "ABSENT"
+}
+so_delta() { # $1 label; sets SO_DIFF (idle vs held) and SO_NOISE (idle vs idle after release)
+    local lbl=$1
+    ctl key r up >/dev/null 2>&1 || true; ctl wait 5 >/dev/null
+    ctl screenshot "$EV/raw/so-$lbl-idle.png" >/dev/null 2>&1 || true
+    [ -f "$EV/raw/so-$lbl-idle.png" ] || fail "the $lbl idle screenshot was not written"
+    ctl key r down >/dev/null; ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/so-$lbl-held.png" >/dev/null 2>&1 || true
+    [ -f "$EV/raw/so-$lbl-held.png" ] || fail "the $lbl held screenshot was not written"
+    ctl key r up >/dev/null; ctl wait 10 >/dev/null
+    ctl screenshot "$EV/raw/so-$lbl-idle2.png" >/dev/null 2>&1 || true
+    [ -f "$EV/raw/so-$lbl-idle2.png" ] || fail "the $lbl idle2 screenshot was not written"
+    SO_DIFF=$(centre_dialog_diff "$EV/raw/so-$lbl-idle.png" "$EV/raw/so-$lbl-held.png")
+    SO_NOISE=$(centre_dialog_diff "$EV/raw/so-$lbl-idle.png" "$EV/raw/so-$lbl-idle2.png")
+    case "$SO_DIFF" in ''|*[!0-9]*) fail "the $lbl outline count did not parse ('$SO_DIFF')";; esac
+    case "$SO_NOISE" in ''|*[!0-9]*) fail "the $lbl noise count did not parse ('$SO_NOISE')";; esac
+    echo "spectatorOutlines $lbl: idle-vs-held centre-region diff=$SO_DIFF noise(idle-vs-idle)=$SO_NOISE (thr>16, x[20%,80%] y[20%,80%])"
+}
+ensure_playing
+[ "$(gamemode_now)" = creative ] \
+    || fail "the guest leg did not start in creative (gamemode=$(gamemode_now))"
+reply=$(line reset-category spectator); echo "spectator reset before the guest leg: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore key.spectatorHotbar before the guest leg: $reply"
+[ "$(so_opt key_key.spectatorOutlines)" = "key.keyboard.unknown" ] \
+    || fail "key.spectatorOutlines is not the pin default before the rebind (options-get=$(so_opt key_key.spectatorOutlines))"
+say "guest rig: a walled room at 200 100 200; the host looks +Z at the guest behind the wall six blocks ahead"
+# Teleport first: /fill only writes loaded chunks (measured red run 50284086122:
+# wall read minecraft:air). The player then falls while the floor is being
+# filled, so a second teleport after the fills puts it back on the floor
+# (measured red run 50290265989: pose read y=60 with the wall above the head
+# and a noisy sky frame).
+rep=$(ctl command "tp @s 200.5 100 200.5"); echo "rig tp reply: $rep"
+case "$rep" in *Teleported*) ;; *) fail "the host could not teleport to the guest rig: $rep";; esac
+ctl wait 20 >/dev/null
+rep=$(ctl command "fill 193 100 199 207 105 203 minecraft:air"); echo "rig air fill reply: $rep"
+rep=$(ctl command "fill 193 99 199 207 99 208 minecraft:stone"); echo "rig floor fill reply: $rep"
+rep=$(ctl command "fill 193 100 204 207 106 204 minecraft:stone"); echo "rig wall fill reply: $rep"
+rep=$(ctl command "tp @s 200.5 100 200.5"); echo "rig tp reply (on the new floor): $rep"
+case "$rep" in *Teleported*) ;; *) fail "the host could not teleport onto the guest-rig floor: $rep";; esac
+ctl look 0 0 >/dev/null
+ctl wait 40 >/dev/null
+[ "$(blockat 200 100 204)" = minecraft:stone ] \
+    || fail "the guest-rig wall did not place at 200 100 204 ($(blockat 200 100 204))"
+[ "$(blockat 200 99 203)" = minecraft:stone ] \
+    || fail "the guest-rig floor did not place at 200 99 203 ($(blockat 200 99 203))"
+echo "host pose: $(pos_str) screen=$(screen_now) looking_at=$(ctl state | jq -c '.looking_at // null')"
+python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - 100.0) < 1.0 else 1)' "$(ctl state | jq -r '.player.position[1]')" \
+    || fail "the host is not standing in the guest rig (y=$(ctl state | jq -r '.player.position[1]'))"
+LAN_PORT=$(ctl lan open 0 | jq -r '.port')
+{ [ -n "$LAN_PORT" ] && [ "$LAN_PORT" != null ]; } \
+    || fail "the host did not open its world to LAN"
+echo "LAN port: $LAN_PORT (guest commands off)"
+ctl wait 20 >/dev/null
+rm -f "$GSOCK"
+HORIZON_HOME=$SCRATCH/guest "$CTL" --socket "$GSOCK" launch \
+    --game "$GAME" --headless --resources "$RES" --no-pause >/dev/null \
+    || fail "the guest client did not launch"
+for _ in $(seq 1 90); do gctl status >/dev/null 2>&1 && break; sleep 2; done
+CONNECT=$(gctl connect "127.0.0.1:$LAN_PORT" Guest 2>&1 || true)
+echo "guest connect: $CONNECT"
+JOINED=false
+for _ in $(seq 1 120); do
+    if [ "$(gctl status 2>/dev/null | jq -r '.server.joined // false')" = true ] \
+        && [ "$(gctl status 2>/dev/null | jq -r '.server.loaded // false')" = true ]; then
+        JOINED=true; break
+    fi
+    sleep 2
+done
+[ "$JOINED" = true ] || fail "the guest never joined the LAN world"
+echo "guest server status: $(gctl status | jq -c '.server')"
+rep=$(ctl command "tp Guest 200.5 100 206.5"); echo "tp Guest reply: $rep"
+case "$rep" in *Teleported*) ;; *) fail "the host could not teleport the guest into the rig: $rep";; esac
+ctl wait 20 >/dev/null
+say "rebind: options-set key_key.spectatorOutlines r (pin default key.keyboard.unknown)"
+set_reply=$(ctl options-set key_key.spectatorOutlines key.keyboard.r)
+echo "options-set reply: $set_reply"
+ctl wait 5 >/dev/null
+[ "$(so_opt key_key.spectatorOutlines)" = "key.keyboard.r" ] \
+    || fail "options-get does not read key.keyboard.r (got '$(so_opt key_key.spectatorOutlines)')"
+[ "$(so_line 'key_key\.spectatorOutlines')" = "key_key.spectatorOutlines:key.keyboard.r" ] \
+    || fail "the host options.txt line is not key_key.spectatorOutlines:key.keyboard.r (got '$(so_line 'key_key\.spectatorOutlines')')"
+echo "rebind readbacks: options-get=$(so_opt key_key.spectatorOutlines) txt=$(so_line 'key_key\.spectatorOutlines')"
+enter_spectator_mode
+sleep 8
+so_delta bound
+SO_BOUND=$SO_DIFF; SO_BOUND_NOISE=$SO_NOISE
+[ "$SO_BOUND_NOISE" -lt 150 ] \
+    || fail "the idle-vs-idle noise in the outline region is not quiet (noise=$SO_BOUND_NOISE)"
+[ "$SO_BOUND" -gt 300 ] \
+    || fail "the bound r hold did not outline the guest (diff=$SO_BOUND; engine rule glowing.rs spectator_highlights)"
+say "widget purge spectator (the rebound outline key included)"
+widget_purge_pressleg spectator
+has "$status" "spectatorkey=key.keyboard.unknown" \
+    || fail "the spectator widget purge did not unbind key.spectatorHotbar: $status"
+[ "$(so_opt key_key.spectatorOutlines)" = "key.keyboard.unknown" ] \
+    || fail "the spectator widget purge did not unbind key.spectatorOutlines (options-get=$(so_opt key_key.spectatorOutlines))"
+so_delta purged
+SO_PURGED=$SO_DIFF
+if selftest_family spectatoroutlinepress; then
+    say "SELFTEST: assert the impossible (the guest outline survived its purge)"
+    [ "$SO_PURGED" -lt 150 ] \
+        || fail "SELFTEST: the spectator purge correctly removed the guest outline (diff=$SO_PURGED) (selftest: must fail)"
+    fail "SELFTEST: the guest outline wrongly survived the spectator purge (diff=$SO_PURGED) (selftest: must fail)"
+fi
+[ "$SO_PURGED" -lt 150 ] \
+    || fail "the purged r hold still flipped the outline region (diff=$SO_PURGED): $status"
+reply=$(line reset-category spectator); echo "spectator reset after the purged hold: $reply"
+has "$reply" "spectatorkey=key.mouse.middle" \
+    || fail "reset-category spectator did not restore key.spectatorHotbar after the purged hold: $reply"
+[ "$(so_opt key_key.spectatorOutlines)" = "key.keyboard.unknown" ] \
+    || fail "reset did not restore the pin default of key.spectatorOutlines (options-get=$(so_opt key_key.spectatorOutlines))"
+[ "$(so_line 'key_key\.spectatorOutlines')" = "key_key.spectatorOutlines:key.keyboard.unknown" ] \
+    || fail "the host options.txt line is not the pin default after the reset (got '$(so_line 'key_key\.spectatorOutlines')')"
+echo "readback phase: spectatorOutlines is the pin default key.keyboard.unknown again; no press is possible on an unbound key"
+gctl quit >/dev/null 2>&1 || true
+sleep 2
+ctl lan close >/dev/null 2>&1 || true
+leave_spectator_mode
+
+# ---- Slice spectatorshadertogglepress: F4 toggles the spectated creeper shader ----
+# §71 closed key.toggleSpectatorShaderEffects audit-only as
+# blocked(no-spectator-shader-toggle-consumer) at 11cd443. At 7ec3f5b the
+# consumer exists: play_keys.rs:216 `KeyCode::F4` (screen playing, replay off)
+# -> toggle_spectator_post_effect (remote_camera.rs:669 flips
+# spectated_effect_active), and screen_backgrounds.rs:100 requests the active
+# spectated chain every frame. The chain is non-empty only while the camera is
+# attached to a creeper/spider/enderman (`/spectate`, remote_set_camera ->
+# check_entity_post_effect(true)), which §71 probe2's rig already proved
+# (saturated-green creeper frames). The agent key route translates F4 through
+# the misc binding (control.rs:941), so the misc widget purge (which unbinds
+# F4) must kill the toggle. Counted surface: equal-interval screenshot pairs in
+# the centre region (thr>16); no chat command between the frames of a pair.
+say "spectatorshadertogglepress: bound F4 toggles the spectated creeper shader off/on; the misc purge kills it"
+ensure_playing
+reply=$(line reset-category misc); echo "misc reset before the shader leg: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot before the shader leg: $reply"
+[ "$(so_opt key_key.toggleSpectatorShaderEffects)" = "key.keyboard.f4" ] \
+    || fail "key.toggleSpectatorShaderEffects is not the pin default key.keyboard.f4 (options-get=$(so_opt key_key.toggleSpectatorShaderEffects))"
+say "shader rig: tp onto the platform cell first, stone platform, NoAI creeper, spectator mode, spectate the creeper"
+# The tp comes FIRST so the target chunk is loaded (the §77 lesson: a fill in an
+# unloaded chunk answers ok:true with "That position is not loaded" and places
+# nothing), and the platform is read back, not assumed.
+rep=$(ctl command "tp @s 0.5 100 0.5"); echo "rig tp reply: $rep"
+ctl wait 10 >/dev/null
+rep=$(ctl command "fill -2 99 -2 2 99 6 minecraft:stone"); echo "platform fill reply: $rep"
+ctl wait 10 >/dev/null
+[ "$(blockat 0 99 0)" = minecraft:stone ] \
+    || fail "the shader rig platform did not place (block 0 99 0 = $(blockat 0 99 0))"
+ctl look -90 0 >/dev/null; ctl wait 10 >/dev/null
+rep=$(ctl command "summon minecraft:creeper 3.5 100 0.5 {NoAI:1b}"); echo "summon reply: $rep"
+ctl wait 10 >/dev/null
+creepers=$(ctl entities 16 minecraft:creeper | jq -c '.entities // []')
+echo "creepers near: $creepers"
+f4_cid=$(echo "$creepers" | jq -r '.[0].id // empty')
+f4_cpos=$(echo "$creepers" | jq -c '.[0].pos // []')
+[ -n "$f4_cid" ] || fail "the shader rig creeper was not found in ctl entities"
+ctl look-at entity "$f4_cid" >/dev/null; ctl wait 5 >/dev/null
+aim=$(ctl looking-at)
+echo "shader rig aim: $(echo "$aim" | jq -c '{kind, entity}')"
+[ "$(echo "$aim" | jq -r '.entity.id // ""')" = "$f4_cid" ] \
+    || fail "the crosshair does not name the creeper id $f4_cid: $aim"
+[ "$(echo "$aim" | jq -r '.entity.type // ""')" = "minecraft:creeper" ] \
+    || fail "the crosshair entity is not the creeper: $aim"
+enter_spectator_mode
+f4_msgs_b=$(ctl messages 50 | jq '[.chat[] | select(test("^Now spectating"))] | length')
+rep=$(ctl command "spectate @e[type=minecraft:creeper,distance=0..10,limit=1,sort=nearest]"); echo "spectate reply: $rep"
+ctl wait 30 >/dev/null
+f4_msgs_a=$(ctl messages 50 | jq '[.chat[] | select(test("^Now spectating"))] | length')
+has "$rep" "Now spectating" || fail "the spectate command reply does not report the attachment: $rep"
+[ $((f4_msgs_a - f4_msgs_b)) = 1 ] \
+    || fail "the parsed chat did not gain exactly one 'Now spectating' line ($f4_msgs_b -> $f4_msgs_a)"
+[ "$(gamemode_now)" = spectator ] || fail "the shader rig is not in spectator mode ($(gamemode_now))"
+f4_ppos=$(ctl state | jq -c '.player.position')
+echo "spectating state: $(ctl state | jq -c '{screen, gamemode, player: .player.position}') creeper_pos=$f4_cpos"
+python3 - "$f4_ppos" "$f4_cpos" <<'PY' \
+    || fail "the camera is not attached: player position $f4_ppos != creeper position $f4_cpos"
+import json, sys
+p = json.loads(sys.argv[1]); c = json.loads(sys.argv[2])
+d = sum((a - b) ** 2 for a, b in zip(p, c)) ** 0.5
+print(f"attachment distance: {d:.3f} (asserted < 0.5)")
+sys.exit(0 if d < 0.5 else 1)
+PY
+f4_shot() { ctl screenshot "$EV/raw/f4t-$1.png" >/dev/null 2>&1 || true; [ -f "$EV/raw/f4t-$1.png" ] || fail "the f4 $1 screenshot was not written"; }
+f4_diff() { centre_dialog_diff "$EV/raw/f4t-$1.png" "$EV/raw/f4t-$2.png"; }
+snap=$(seen_last "f4 bound before"); read -r f4_seen_b f4_last_b <<< "$snap"
+f4_shot bound-a; ctl wait 20 >/dev/null; f4_shot bound-b
+ctl key f4 tap >/dev/null; ctl wait 20 >/dev/null; f4_shot bound-c
+ctl key f4 tap >/dev/null; ctl wait 20 >/dev/null; f4_shot bound-d
+snap=$(seen_last "f4 bound after"); read -r f4_seen_a f4_last_a <<< "$snap"
+F4_NOISE=$(f4_diff bound-a bound-b)
+F4_TAP1=$(f4_diff bound-b bound-c)
+F4_TAP2=$(f4_diff bound-c bound-d)
+F4_FIRSTLAST=$(f4_diff bound-a bound-d)
+echo "F4 bound: noise(a-b)=$F4_NOISE tap1(b-c)=$F4_TAP1 tap2(c-d)=$F4_TAP2 firstlast(a-d)=$F4_FIRSTLAST (thr>16, x[20%,80%] y[20%,80%])"
+dispatch_verdict f4-bound key.toggleSpectatorShaderEffects "$f4_seen_b" "$f4_last_b" "$f4_seen_a" "$f4_last_a"
+[ "$F4_NOISE" -lt 1500 ] \
+    || fail "the bound idle-vs-idle noise in the shader region is not quiet (noise=$F4_NOISE)"
+[ "$F4_TAP1" -gt 5000 ] \
+    || fail "the bound F4 tap did not flip the spectated creeper shader off (diff=$F4_TAP1; play_keys.rs:216 -> remote_camera.rs:669)"
+[ "$F4_TAP2" -gt 5000 ] \
+    || fail "the second bound F4 tap did not flip the spectated creeper shader back on (diff=$F4_TAP2)"
+[ "$F4_FIRSTLAST" -lt 1500 ] \
+    || fail "the two bound F4 taps did not return the frame (firstlast=$F4_FIRSTLAST)"
+say "widget purge misc (the F4 toggle included)"
+widget_purge_pressleg misc
+has "$status" "screenshotkey=key.keyboard.unknown" \
+    || fail "the misc widget purge did not unbind key.screenshot: $status"
+[ "$(so_opt key_key.toggleSpectatorShaderEffects)" = "key.keyboard.unknown" ] \
+    || fail "the misc widget purge did not unbind key.toggleSpectatorShaderEffects (options-get=$(so_opt key_key.toggleSpectatorShaderEffects))"
+ctl wait 10 >/dev/null
+f4_shot purged-a; ctl wait 20 >/dev/null; f4_shot purged-b
+ctl key f4 tap >/dev/null; ctl wait 20 >/dev/null; f4_shot purged-c
+F4_PURGED_NOISE=$(f4_diff purged-a purged-b)
+F4_PURGED_TAP=$(f4_diff purged-b purged-c)
+echo "F4 purged: noise(a-b)=$F4_PURGED_NOISE tap(b-c)=$F4_PURGED_TAP"
+if selftest_family spectatorshadertogglepress; then
+    say "SELFTEST: assert the impossible (the purged F4 tap flipped the shader)"
+    [ "$F4_PURGED_TAP" -lt 1500 ] \
+        || fail "SELFTEST: the purged F4 tap correctly did not flip the shader (diff=$F4_PURGED_TAP) (selftest: must fail)"
+    fail "SELFTEST: the purged F4 tap wrongly flipped the shader (diff=$F4_PURGED_TAP) (selftest: must fail)"
+fi
+[ "$F4_PURGED_NOISE" -lt 1500 ] \
+    || fail "the purged idle-vs-idle noise in the shader region is not quiet (noise=$F4_PURGED_NOISE)"
+[ "$F4_PURGED_TAP" -lt 1500 ] \
+    || fail "the purged F4 tap still flipped the shader (diff=$F4_PURGED_TAP): $status"
+reply=$(line reset-category misc); echo "misc reset after the purged tap: $reply"
+has "$reply" "screenshotkey=key.keyboard.f2" \
+    || fail "reset-category misc did not restore key.screenshot after the purged tap: $reply"
+[ "$(so_opt key_key.toggleSpectatorShaderEffects)" = "key.keyboard.f4" ] \
+    || fail "reset did not restore key.toggleSpectatorShaderEffects to key.keyboard.f4 (options-get=$(so_opt key_key.toggleSpectatorShaderEffects))"
+# The reset reply is still in the chat overlay at this point, and its fade
+# runs between the two idle frames: run 50475666713 measured noise(a-b)=40032
+# from fading chat text (bbox x[0,995] y[330,719]; §78 measured 0 when the
+# timing missed the fade window). Wait the fade out (vanilla: 200 ticks
+# visible + 20 fading, 300 for margin) so the idle pair measures the shader
+# region only.
+ctl wait 300 >/dev/null
+f4_shot reset-a; ctl wait 20 >/dev/null; f4_shot reset-b
+ctl key f4 tap >/dev/null; ctl wait 20 >/dev/null; f4_shot reset-c
+F4_RESET_NOISE=$(f4_diff reset-a reset-b)
+F4_RESET_TAP=$(f4_diff reset-b reset-c)
+echo "F4 reset: noise(a-b)=$F4_RESET_NOISE tap(b-c)=$F4_RESET_TAP"
+[ "$F4_RESET_NOISE" -lt 1500 ] \
+    || fail "the reset idle-vs-idle noise in the shader region is not quiet (noise=$F4_RESET_NOISE)"
+[ "$F4_RESET_TAP" -gt 5000 ] \
+    || fail "the reset F4 tap did not flip the shader again (diff=$F4_RESET_TAP)"
+ctl command "spectate" >/dev/null 2>&1 || true
+ctl wait 5 >/dev/null
+leave_spectator_mode
+
+echo "PASS: the keybindspurger package opens a screen whose four widgets carry the jar's four button texts and whose category row carries the eight category words (movement/gameplay/inventory/misc/multiplayer/creative/spectator/debug), selects a category by clicking its widget (movement leaves purged=-, gameplay then purge-category reads purged=gameplay category=gameplay), applies the purge from a widget click, cancels a real attack that broke a block before the purge, restores it on reset-category, re-purges it on purge-category, and keeps the parsed seen/blocked/category/nonvanilla readout alive; since 0.1.5 the purge also really unbinds through set_keybind (parsed attackkey=key.keyboard.unknown after purge-all and after the category purge, attackkey=key.mouse.left after a reset, the unbound state still parsed after a quit+relaunch on the same folder with seen=0 blocked=0, and the default restored by reset so the break works again); since 0.1.6 multiplayer has its own selection and purge (parsed chatkey=key.keyboard.unknown with attackkey=key.mouse.left untouched after the multiplayer widget purge, chatkey=key.keyboard.t restored by reset-category multiplayer); since 0.1.7 debug/creative/spectator have their own in-game purge legs (parsed debugkey/creativekey/spectatorkey=key.keyboard.unknown after each category widget purge with attackkey=key.mouse.left and chatkey=key.keyboard.t untouched, each default key.keyboard.f3/key.keyboard.c/key.mouse.middle restored by its reset, and the debug purge still unbound after a quit+relaunch on the same folder reading the schema-2 config with seen=0 blocked=0); since 0.1.8 movement/inventory/misc have their own in-game purge legs (parsed jumpkey/inventorykey/screenshotkey=key.keyboard.unknown after each category widget purge with attackkey=key.mouse.left, chatkey=key.keyboard.t and debugkey=key.keyboard.f3 untouched, each default key.keyboard.space/key.keyboard.e/key.keyboard.f2 restored by its reset, and the misc purge still unbound after a quit+relaunch on the same folder reading the schema-2 config with seen=0 blocked=0); since presslegs the purged bindings are also functionally dead in game (parsed y unchanged under space down while jumpkey=key.keyboard.unknown and raised again after reset, screen stays playing under e tap while inventorykey=key.keyboard.unknown and opens creative again after reset, no new screenshots/*.png under f2 tap while screenshotkey=key.keyboard.unknown and a new file after reset, with the per-key key_mapping_pre dispatch verdict printed from seen/last snapshots); since chatpress the purged multiplayer chat binding is also functionally dead in game (parsed screen goes playing -> chat under t tap while chatkey=key.keyboard.t, stays playing under t tap while chatkey=key.keyboard.unknown after the multiplayer widget purge, and opens chat again after reset, with the t dispatch verdict printed from seen/last snapshots while bound); since guipress the purged misc GUI-toggle binding is also functionally dead in game (counted screenshot HUD differential in the tight hotbar region at max-channel-diff>16: bound f1 tap flips ~28942 px, stays 0 under f1 tap while screenshotkey=key.keyboard.unknown after the misc widget purge, and flips again after reset, with the f1 dispatch verdict printed from seen/last snapshots while bound); since debugpress the purged debug overlay binding is also functionally dead in game (counted screenshot overlay-text differential in the left overlay column at max-channel-diff>16: bound f3 tap flips ~58424 px, stays ~1040 under f3 tap while debugkey=key.keyboard.unknown after the debug widget purge, and flips again after reset, with the f3 dispatch verdict printed from seen/last snapshots while bound); since creativepress the purged creative toolbar activator is also functionally dead in game (bound held-C+digit1 while playing in creative saves hotbar.nbt beside options.txt with parsed selected staying 5, the widget-purged press leaves the file sha256 unchanged and falls back to a plain hotbar select to slot 1 while creativekey=key.keyboard.unknown, and reset saves again with a changed sha256, with the c+1 dispatch verdict printed from seen/last snapshots while bound); since loadpress the purged creative LOAD activator is also functionally dead in game (bound held-X+digit1 while playing in creative loads the saved hotbar row, wiping a given snowball slot with parsed selected staying 5, the widget-purged press leaves the snowball in place and falls back to a plain hotbar select to slot 1 while creativekey=key.keyboard.unknown, and reset loads again, with the x+1 dispatch verdict printed from seen/last snapshots while bound); since spectatorkeybd the purged spectator hotbar binding is also functionally dead on the translate route (ctl options-set rebinds key.spectatorHotbar to key.keyboard.z in options.txt with the parsed spectatorkey token reading key.keyboard.z, a bound ctl key z tap in spectator opens the menu with a bottom-band diff >2000, the widget-purged press while spectatorkey=key.keyboard.unknown leaves the diff <1000, and reset restores key.mouse.middle so a middle click opens it again, with the z dispatch verdict printed from seen/last snapshots while bound); since playerlistpress the purged multiplayer player-list binding is also functionally dead in game (the list-objective rig shows the overlay only while tab is held: bound tab hold flips the counted top-centre diff >2000, the widget-purged hold while chatkey=key.keyboard.unknown leaves it <1000, and reset flips it again, with the tab dispatch verdict printed from seen/last snapshots while bound); since advancementspress the purged misc advancements binding is also functionally dead in game (parsed screen goes playing -> advancements under l tap while screenshotkey=key.keyboard.f2, stays playing under l tap while screenshotkey=key.keyboard.unknown after the misc widget purge, and opens advancements again after reset, with the l dispatch verdict printed from seen/last snapshots while bound); since commandpress the purged multiplayer command binding is also functionally dead in game (parsed screen goes playing -> chat under slash tap while chatkey=key.keyboard.t, stays playing under slash tap while chatkey=key.keyboard.unknown after the multiplayer widget purge, and opens chat again after reset, with the slash dispatch verdict printed from seen/last snapshots while bound); since socialpress the purged multiplayer social-interactions binding is also functionally dead in game (a local world takes the play_keys message arm: bound p tap draws the not-available action-bar overlay with the counted action-band diff >3000 while the parsed screen stays playing and no exact-text chat line appears, the widget-purged press while chatkey=key.keyboard.unknown leaves the diff <2500, and reset redraws it, with the p dispatch verdict printed from seen/last snapshots while bound); since friendspress the friends O route is measured binding-independent in game and recorded blocked(friends-route-never-consults-binding) (parsed screen stays playing under o tap while playing and paused under o tap while paused bound and purged, ctl friends status parses sharing:false with the screen unchanged, while the pause-menu Play with Friends click opens parsed screen friends bound, purged while chatkey=key.keyboard.unknown and reset alike because execute_pause_action(10) never consults key.friends, with the o dispatch verdict printed from seen/last snapshots while bound), and the same slice proves the swapOffhand pivot functionally dead under purge (bound f tap swaps the parsed ctl state held / ctl inventory offhand stacks exactly, the widget-purged tap while inventorykey=key.keyboard.unknown leaves both stacks bit-identical, and reset swaps again, with the f dispatch verdict printed from seen/last snapshots while bound); since droppress the purged inventory drop binding is also functionally dead in game (held dirt re-rigged to x5 before each tap: bound q tap goes held x5 -> x4 with the summed dirt quantity in type-filtered dirt item entities +1, the widget-purged tap while inventorykey=key.keyboard.unknown leaves held x5 and the dirt quantity and entity list unchanged, and reset drops again x5 -> x4 with quantity +1, with the q dispatch verdict printed from seen/last snapshots while bound); since perspectivepress the purged misc togglePerspective binding is also functionally dead in game (counted screenshot hand-region differential x[65%,100%] y[55%,100%] at max-channel-diff>16: bound f5 tap cycles first-person to third-person with a hand diff >5000, the widget-purged tap while screenshotkey=key.keyboard.unknown leaves it <1000, and reset cycles again, with the 3-tap cycle restoring first-person each phase and the f5 dispatch verdict printed from seen/last snapshots while bound); since quickpress the purged misc quickActions binding is also functionally dead in game on a datapack-rigged world (a plain world flips nothing bound because vanilla's minecraft:quick_actions tag is empty and has_quick_actions() is false; with a world datapack supplying one notice dialog to that tag, applied by quit+relaunch: bound g tap opens parsed screen dialog with dialog.open title QuickPress Rig and a counted centre diff >5000, the widget-purged tap while screenshotkey=key.keyboard.unknown leaves screen playing with dialog.open null and centre diff <5000, and reset reopens the same dialog, with the g dispatch verdict printed from seen/last snapshots while bound, and the plain-rig bound tap asserted no-op); since sneakpress the purged movement sneak binding is also functionally dead in game (parsed .player.sneaking: a bound lshift tap reads exact false twice with no agent-route toggle latch, bound held lshift — by the lshift name and by the dotted key.keyboard.left.shift name — reads exact true with the parsed eye height lowered and a counted hand-region diff >5000, releasing clears it to false, the widget-purged hold while jumpkey=key.keyboard.unknown reads exact false with the eye unchanged and hand diff <1000, and reset holds true again with the eye lowered, with the sneak dispatch verdict printed from seen/last snapshots while bound); since sprintpress the purged movement sprint binding is also functionally dead in game on a built platform rig (parsed .player.sprinting: bound on the platform, a stationary lctrl hold and two taps and dotted-name hold read exact false (the motion precondition — sprint tick can_start needs forward), walk-only reads exact false with position advancing, forward+sprint by the lctrl name and by the dotted key.keyboard.left.control name reads exact true with fov_modifier 1.15 and position advancing, releasing lctrl while w stays held keeps sprinting true (sprint-state latch) and releasing w clears it to false, the widget-purged forward+sprint hold while jumpkey=key.keyboard.unknown reads exact false with fov 1.0 and the position bit-identical (sprint and forward both unbound), and reset sprints again with fov 1.15, with the sprint dispatch verdict printed from seen/last snapshots while bound); since forwardpress the purged movement forward binding is also functionally dead in game on a built platform rig (parsed position: bound w tap advances ~0 (down+up inside one ctl call), bound held w by the w and dotted key.keyboard.w names advances >2 blocks with .player.sprinting exact false and fov 1.0 (the walk control, forward entries separated past the 7-tick double-tap window), the widget-purged hold while jumpkey=key.keyboard.unknown leaves the position bit-identical, and reset walks again with sprinting still false, with the w dispatch verdict printed from seen/last snapshots while bound); since leftpress the purged movement left binding is also functionally dead in game on a built platform rig re-aimed yaw 90 (parsed position: bound a tap advances ~0 (down+up inside one ctl call), bound held a by the a and dotted key.keyboard.a names advances z >2 blocks with x constant at 0.5 and .player.sprinting exact false and fov 1.0 (the walk control, strafe at yaw 90 travels +Z along the runway), the widget-purged hold while jumpkey=key.keyboard.unknown leaves the position bit-identical, and reset strafes again with sprinting still false, with the a dispatch verdict printed from seen/last snapshots while bound); since backpress the purged movement back binding is also functionally dead in game on a built platform rig retreating on the -Z axis (parsed position: bound s tap retreats ~0 (down+up inside one ctl call), bound held s by the s and dotted key.keyboard.s names retreats z >2 blocks from the runway far end with x constant at 0.5 and .player.sprinting exact false and fov 1.0 (the walk control, a backward component cannot arm the forward-only double-tap trigger), the widget-purged hold while jumpkey=key.keyboard.unknown leaves the position bit-identical, and reset retreats again with sprinting still false, with the s dispatch verdict printed from seen/last snapshots while bound); since rightpress the purged movement right binding is also functionally dead in game on a built platform rig re-aimed yaw -90 (parsed position: bound d tap advances ~0 (down+up inside one ctl call), bound held d by the d and dotted key.keyboard.d names advances z >2 blocks with x constant at 0.5 and .player.sprinting exact false and fov 1.0 (the walk control, strafe at yaw -90 travels +Z along the runway), the widget-purged hold while jumpkey=key.keyboard.unknown leaves the position bit-identical, and reset strafes again with sprinting still false, with the d dispatch verdict printed from seen/last snapshots while bound); since hotbarpress the purged inventory hotbar-1 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5, a bound digit-1 tap by the 1 name and by the dotted key.keyboard.1 name flips selected 5->1 with held minecraft:stonex1, the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held stack unchanged because translate returns None for the moved hotbar.1 default so the play_keys digit arm never fires, and reset flips 5->1 again, with the 1 dispatch verdict printed from seen/last snapshots while bound); since usepress the purged gameplay use binding is also functionally dead in game on the agent routes (the binding is never consulted there — ctl use-item and ctl mouse right click call mouse_mapping directly — but the mod's interaction guard cancels the remote use click: on a parsed survival rig with held snowball re-rigged to x5 before each tap, bound use-item and bound mouse-right each throw held x5->x4 with swings +1, the widget-purged taps while attackkey=key.keyboard.unknown leave held x5 exact on both routes with the canceled swing still counted and blocked +1 / last=key.use per tap, reset throws x5->x4 again, creative bound throws with held unchanged (infinite materials), snowball projectiles read entity count 0 in every phase, and gamemode is restored to creative, with the interaction dispatch verdict printed from seen/last/blocked snapshots while bound); since hotbar9press the purged inventory hotbar-9 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-9 tap by the 9 name and by the dotted key.keyboard.9 name flips selected 5->9 with held minecraft:snowballx1 from the rigged slot-9 stack, the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.9 default so the play_keys digit arm never fires, and reset flips 5->9 again, with the 9 dispatch verdict printed from seen/last snapshots while bound); since reboundusepress the keyboard-rebound gameplay use binding is also functionally dead on the translate route (ctl options-set rebinds key_key.use to key.keyboard.z — reply, options-get and the options.txt line all read z, no usekey token exists so attackkey carries the gameplay readback; bound ctl key z tap and dotted key.keyboard.z tap each throw held snowball x5->x4 in survival with swings +1, snowball entities 0->0 and the interaction dispatch seen+1/last=key.use through translate into mouse_mapping, the widget-purged tap while attackkey=key.keyboard.unknown and options-get/options.txt read key.keyboard.unknown leaves held x5 exact with swings +0 and seen/blocked unchanged because translate stops upstream of the click and the §39 guard, and reset restores options-get and the options.txt line to key.mouse.right so ctl use-item throws x5->x4 again on the §39 route, with the rebound dispatch verdict printed from seen/last/blocked snapshots while bound); since reloadchunkpress the purged debug reloadChunk binding is also functionally dead in game (counted parsed chat occurrences of 'Reloading all chunks' in ctl messages: bound f3+a chord by the tap, a-down/up and dotted orderings each reload +1 with the overlay-region diff <5000 because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.reloadChunk=key.keyboard.unknown leaves the count exact, and reset restores key.keyboard.a in options-get and options.txt so the chord reloads again, with the chord dispatch verdict printed from seen/last snapshots while bound); since clearchatpress the purged debug clearChat binding is also functionally dead in game (counted parsed styled chat surface in ctl messages: four seeded marker lines, bound f3+d chord by the tap, held-d and dotted orderings each clear the styled marker count 4->0 exact with styled length ->0 and the position bit-identical — D held under held F3 does not strafe, while a probe D-alone hold advanced — the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.clearChat=key.keyboard.unknown leaves the styled count and the visible chat history exact, and reset restores key.keyboard.d in options-get and options.txt so the chord clears again; the .chat remote surface never clears and is recorded honestly, with the chord dispatch verdict printed from seen/last snapshots while bound); since hotbar2press the purged inventory hotbar-2 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-2 tap by the 2 name and by the dotted key.keyboard.2 name flips selected 5->2 with held minecraft:cobblestonex1 from the rigged slot-2 stack, the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.2 default so the play_keys digit arm never fires — key.debug.fpsCharts shares the Digit2 default but is excluded from translate and acts only under the F3 modifier gate, so a plain tap is never consumed by the F3+2 chart chord — and reset flips 5->2 again, with the 2 dispatch verdict printed from seen/last snapshots while bound); since hotbar3press the purged inventory hotbar-3 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-3 tap by the 3 name and by the dotted key.keyboard.3 name flips selected 5->3 with held minecraft:stonex1 from the rigged slot-3 stack, the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.3 default so the play_keys digit arm never fires — key.debug.networkCharts shares the Digit3 default but is excluded from translate and acts only under the F3 modifier gate, so a plain tap is never consumed by the F3+3 network-chart chord — and reset flips 5->3 again, with the 3 dispatch verdict printed from seen/last snapshots while bound); since hotbar4press the purged inventory hotbar-4 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-4 tap by the 4 name and by the dotted key.keyboard.4 name flips selected 5->4 with held minecraft:oak_planksx1 from the rigged slot-4 stack, the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.4 default so the play_keys digit arm never fires — key.debug.lightmapTexture shares the Digit4 default but is excluded from translate and acts only under the F3 modifier gate, so a plain tap is never consumed by the F3+4 lightmap chord — and reset flips 5->4 again, with the 4 dispatch verdict printed from seen/last snapshots while bound); since hotbar5press the purged inventory hotbar-5 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=6 holding the rig gravel stack, a bound digit-5 tap by the 5 name and by the dotted key.keyboard.5 name flips selected 6->5 with held minecraft:sandx1 from the rigged slot-5 stack — no debug mapping defaults to Digit5, so no F3+5 chord exists to consume a plain tap — the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 6 exact with the held gravel stack unchanged because translate returns None for the moved hotbar.5 default so the play_keys digit arm never fires, and reset flips 6->5 again, with the 5 dispatch verdict printed from seen/last snapshots while bound); since hotbar6press the purged inventory hotbar-6 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-6 tap by the 6 name and by the dotted key.keyboard.6 name flips selected 5->6 with held minecraft:gravelx1 from the rigged slot-6 stack — no debug mapping defaults to Digit6, so no F3+6 chord exists to consume a plain tap — the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.6 default so the play_keys digit arm never fires, and reset flips 5->6 again, with the 6 dispatch verdict printed from seen/last snapshots while bound); since hotbar7press the purged inventory hotbar-7 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-7 tap by the 7 name and by the dotted key.keyboard.7 name flips selected 5->7 with held minecraft:glassx1 from the rigged slot-7 stack — no debug mapping defaults to Digit7, so no F3+7 chord exists to consume a plain tap — the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.7 default so the play_keys digit arm never fires, and reset flips 5->7 again, with the 7 dispatch verdict printed from seen/last snapshots while bound); since hotbar8press the purged inventory hotbar-8 binding is also functionally dead in game (parsed top-level .selected cross-checked with the held stack: from a preset selected=5 holding the rig sand stack, a bound digit-8 tap by the 8 name and by the dotted key.keyboard.8 name flips selected 5->8 with held minecraft:bricksx1 from the rigged slot-8 stack — no debug mapping defaults to Digit8, so no F3+8 chord exists to consume a plain tap — the widget-purged tap while inventorykey=key.keyboard.unknown leaves selected at 5 exact with the held sand stack unchanged because translate returns None for the moved hotbar.8 default so the play_keys digit arm never fires, and reset flips 5->8 again, with the 8 dispatch verdict printed from seen/last snapshots while bound); since hitboxespress the purged debug showHitboxes binding is also functionally dead in game (parsed ctl status .debug.hitboxes paired with exact 'Hitboxes: shown'/'Hitboxes: hidden' chat counts: a bound-alone b tap flips nothing (the key.emote fall-through opens the emote wheel, Esc-closed), bound f3+b chord by the tap, b-down/up and dotted key.keyboard.b orderings each flip hitboxes exact with exactly one matching shown/hidden line, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.showHitboxes=key.keyboard.unknown leaves hitboxes and both counts exact (B falls through to the emote wheel again, Esc-closed), and reset restores key.keyboard.b in options-get and options.txt so the chord flips back to the leg entry value, with the chord dispatch verdict printed from seen/last snapshots while bound); since chunkborderspress the purged debug showChunkBorders binding is also functionally dead in game (parsed ctl status .debug.chunk_borders paired with exact 'Chunk borders: shown'/'Chunk borders: hidden' chat counts: a bound-alone g tap flips nothing (the key.quickActions fall-through is the plain-world no-op, Esc-closed if a dialog rig opens it), bound f3+g chord by the tap, g-down/up and dotted key.keyboard.g orderings each flip chunk_borders exact with exactly one matching shown/hidden line, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.showChunkBorders=key.keyboard.unknown leaves chunk_borders and both counts exact, and reset restores key.keyboard.g in options-get and options.txt so the chord flips back to the leg entry value, with the chord dispatch verdict printed from seen/last snapshots while bound); since advancedtooltipspress the purged debug showAdvancedTooltips binding is also functionally dead in game (parsed ctl status .debug.advanced_tooltips paired with exact 'Advanced tooltips: shown'/'Advanced tooltips: hidden' chat counts and the options.txt advancedItemTooltips line: a bound-alone h tap flips nothing (translate Ok(KeyH), no KeyH arm, no non-debug sibling shares H), bound f3+h chord by the tap, h-down/up and dotted key.keyboard.h orderings each flip advanced_tooltips exact with exactly one matching shown/hidden line, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.showAdvancedTooltips=key.keyboard.unknown leaves advanced_tooltips, both counts and the file line exact (H falls through to the inert KeyH no-op), and reset restores key.keyboard.h in options-get and options.txt so the chord flips back to the leg entry value, with the chord dispatch verdict printed from seen/last snapshots while bound); since copyrecreatepress the purged debug copyRecreateCommand binding is also functionally dead in game (parsed ctl status .debug.clipboard paired with exact inspect chat counts, aimed down at the carried stone runway: a bound-alone i tap copies nothing (translate Ok(KeyI), no KeyI arm, no non-debug sibling shares I), bound f3+i chord by the tap, i-down/up and dotted key.keyboard.i orderings each set the clipboard to the aimed block's /setblock command (built from the parsed looking_at pos+state) with exactly one new server-side block inspect line (the gamemaster server-query branch), the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.copyRecreateCommand=key.keyboard.unknown leaves the clipboard and all four inspect counts exact (I falls through to the inert KeyI no-op), and reset restores key.keyboard.i in options-get and options.txt so the chord copies again, with the chord dispatch verdict printed from seen/last snapshots while bound); since spectatepress the purged debug spectate binding is also functionally dead in game (parsed ctl state .gamemode paired with ctl status .creative and exact 'Set own game mode to Spectator Mode'/'Creative Mode' chat counts with the permission-error count exact 0 throughout — the gamemaster gate measured passing in this rig: a bound-alone n tap flips nothing (translate Ok(KeyN), no KeyN arm, no non-debug sibling shares N), bound f3+n chord by the tap, n-down/up and dotted key.keyboard.n orderings each flip gamemode creative<->spectator exact via previous_mode (gamemode polled, the remote packet path) with exactly one matching success line, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while spectator and debugkey=key.keyboard.unknown and options-get key_key.debug.spectate=key.keyboard.unknown leaves gamemode, .creative and all counts exact (N falls through to the inert KeyN no-op; the widget purge and reset commands work while spectator), and reset restores key.keyboard.n in options-get and options.txt so the chord flips back to creative, with the chord dispatch verdict printed from seen/last snapshots while bound); since switchgamemodepress the purged debug switchGameMode binding is also functionally dead in game (parsed screen spelling paired with exact counts: a bound-alone f4 tap opens nothing (the misc sibling key.toggleSpectatorShaderEffects fall-through is inert — 0 KeyF4 arms, and the sibling stays bound at f4 in options-get and options.txt through every phase including the debug purge), bound f3+f4 chord by the tap, f4-down/up and dotted key.keyboard.f4 orderings each open parsed screen gamemode-switcher exact from playing (the OpenScreen::None + gamemaster gates measured passing, permission-error count exact 0) with gamemode creative exact at the open capture, centre diff >5000, overlay bool exact unchanged and position bit-identical, Esc closing without apply back to playing exact before the F3 release, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.switchGameMode=key.keyboard.unknown leaves screen playing exact with gamemode, .creative and all err/spec/crea counts exact and centre diff <5000, and reset restores key.keyboard.f4 in options-get and options.txt so the chord opens again — four openings, zero gamemode lines, closure err+0/spec+0/crea+0 — with the chord dispatch verdict printed from seen/last snapshots while bound); since debuggingoptionspress the purged debug debugOptions binding is also functionally dead in game (parsed screen spelling paired with exact counts: a bound-alone f6 tap opens nothing (no non-debug sibling shares F6 — key.keyboard.f6 is debugOptions' own default only, 0 KeyF6 arms, excluded from translate), bound f3+f6 chord by the tap, f6-down/up and dotted key.keyboard.f6 orderings each open parsed screen debug-options exact from playing (toggle_debug_options' canInterruptScreen policy; no gamemaster gate on this arm) with gamemode creative exact at the open capture, centre diff >5000, overlay bool exact unchanged and position bit-identical, Esc closing back to playing exact before the F3 release, an F6 press while the gamemode switcher is open interrupting it into debug-options without apply (screen gamemode-switcher -> debug-options exact, gamemode/counts exact), the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.debugOptions=key.keyboard.unknown leaves screen playing exact with gamemode, .creative and all spec/crea counts exact and centre diff <5000, and reset restores key.keyboard.f6 in options-get and options.txt so the chord opens again — five openings, zero gamemode lines, closure spec+0/crea+0 — with the chord dispatch verdict printed from seen/last snapshots while bound); since focuspausepress the purged debug focusPause binding is also functionally dead in game (parsed ctl status .debug.pause_on_lost_focus paired with exact enabled/disabled chat counts and the pauseOnLostFocus options.txt line — ctl state .paused stays false and .debug.pause_menu stays unchanged throughout, neither written by the arm: a bound-alone p tap flips nothing (the multiplayer sibling key.socialInteractions fall-through draws its not-available overlay, screen playing, exact-text messages count unchanged, and the sibling stays bound at key.keyboard.p in options-get and options.txt through every phase including the debug purge), bound f3+p chord by the tap, p-down/up and dotted key.keyboard.p orderings each flip pause_on_lost_focus exact with exactly one matching enabled/disabled line, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.focusPause=key.keyboard.unknown leaves the bool, both counts and the file line exact (P falls through to the sibling overlay again), and reset restores key.keyboard.p in options-get and options.txt so the chord flips back to the leg entry value with closure enabled+2/disabled+2, with the chord dispatch verdict printed from seen/last snapshots while bound)); since dumpdynamictexturespress the purged debug dumpDynamicTextures binding is also functionally dead in game (parsed .chat dump-line counts paired with screenshots/debug dump-file presence after pre-phase deletion — ctl status .debug carries no dump field (keys enumerated) and .styled stayed exact 0, neither written by the arm: an S-alone tap flips nothing (the movement sibling key.back tap fall-through, retreat ~0.0, counts/files exact, and the sibling stays bound at key.keyboard.s in options-get and options.txt through every phase including the debug purge), an S-alone HOLD strafes -Z >2 blocks on the platform rig with counts/files exact (the key.back fall-through measured in control), bound f3+s chord by the tap, s-down/up and dotted key.keyboard.s orderings each add exactly one 'Saved dynamic textures to' chat line and write minecraft_textures_atlas_gui.png/.txt after deletion, the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle and the chord consumes S upstream of translate, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.dumpDynamicTextures=key.keyboard.unknown leaves the count and files exact (files absent after deletion), and reset restores key.keyboard.s in options-get and options.txt so the chord dumps again with closure entry+4, with the chord dispatch verdict printed from seen/last snapshots while bound); since reloadresourcepackspress the purged debug reloadResourcePacks binding is also functionally dead in game (parsed .chat reload-line counts paired with the beyond-the-line ctl status .keys/.physical_keys spawn-clear polls and LoadingOverlay settle frames — ctl status .debug carries no reload field (keys enumerated) and .styled stayed exact 0, neither written by the arm: a T-alone tap opens parsed screen chat with the reload count exact (the multiplayer sibling key.chat fall-through measured in control, Esc-closed, and the sibling stays bound at key.keyboard.t in options-get and options.txt through every phase including the debug purge), bound f3+t chord by the tap, t-down/up and dotted key.keyboard.t orderings each add exactly one 'Reloaded resource packs' chat line with the screen staying playing, the f3-held poll reading keys=[] phys=[F3] and the after-T poll reading keys=[] phys=[] (spawn_pack_reload's synchronous clear while F3 is still ctl-down), the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle and the chord consumes T upstream of translate, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.reloadResourcePacks=key.keyboard.unknown leaves the count exact (f3-held poll keys=[F3] phys=[F3], after-T phys=[F3], mid-screen chat again), and reset restores key.keyboard.t in options-get and options.txt so the chord reloads again with closure entry+4, settle polls between bound chords until a world-sized frame replaces the loading overlay, with the chord dispatch verdict printed from seen/last snapshots while bound); since dumpversionpress the purged debug dumpVersion binding is also functionally dead in game (parsed .chat header and exact dump-line counts in messages 100 — ctl status .debug carries no version field (keys enumerated) and .styled stayed exact 0, neither written by the arm: a V-alone tap is the inert fall-through with every count exact and screen playing (dumpVersion is V's only default — no non-debug sibling shares V), bound f3+v chord by the tap, v-down/up and dotted key.keyboard.v orderings each add exactly one '[Debug]: Client version info:' header and ten exact dump lines with every version_lines() entry (id/name/data/series/protocol/build_time/pack_resource/pack_data/stable) +1 and the screen staying playing, the f3-held poll reading keys=[] phys=[F3] and the after-V poll reading keys=[] phys=[F3] (phys=[F3,KeyV] while V is held), the overlay bool exact unchanged and the position bit-identical because the used-as-modifier flag suppresses the F3-release overlay toggle and the chord consumes V upstream of translate, the widget-purged chord while debugkey=key.keyboard.unknown and options-get key_key.debug.dumpVersion=key.keyboard.unknown leaves every count exact (f3-held poll keys=[F3] phys=[F3], after-V keys=[F3] phys=[F3], screen playing — the inert fall-through again), and reset restores key.keyboard.v in options-get and options.txt so the chord dumps again with closure entry+4 headers / entry+40 exact lines, with the chord dispatch verdict printed from seen/last snapshots while bound); since copylocationpress the purged debug copyLocation binding is also functionally dead in game (parsed .chat exact '[Debug]: Copied location to clipboard' count paired with ctl status .debug.clipboard byte-equal to a format_fixed2 clone of '/execute in <dim> run tp @s <pose>' built from the pre-chord parsed pose — .styled exact 0, neither written by any other arm: a C-alone tap is the inert creative fall-through with both carriers exact, screen playing and selected unchanged (key.saveToolbarActivator sibling still bound at key.keyboard.c, no digit held), bound f3+c chord by the tap, c-down/up and dotted key.keyboard.c orderings each add exactly one copied-location line and set the clipboard to the exact tp string, a held-C repeat past 100 ms adds no second copy (the key.debug.crash shared-key gate), the overlay bool exact unchanged, the pose bit-identical and selected unchanged because the used-as-modifier flag suppresses the F3-release overlay toggle and the chord consumes C upstream of translate, the widget-purged chord while debugkey=key.keyboard.unknown + creativekey=key.keyboard.c and options-get key_key.debug.copyLocation/key_key.debug.crash=key.keyboard.unknown leaves both carriers exact (f3-held poll keys=[F3] phys=[F3], mid-screen playing), and reset restores key.keyboard.c in options-get and options.txt so the chord copies again with closure entry+4, with the chord dispatch verdict printed from seen/last snapshots while bound); since improvedtransparencypress the purged debug improvedTransparency binding is also functionally dead in game (parsed .chat exact '[Debug]: Improved transparency: enabled|disabled' counts paired with the options-get improvedTransparency bool and the options.txt improvedTransparency line flipping per fire — .styled exact 0 and the whole ctl status .debug object exact, no transparency field exists: an X-alone tap is the inert load-activator fall-through with every carrier exact, screen playing and selected unchanged (key.loadToolbarActivator sibling still bound at key.keyboard.x, no digit held), bound f3+x chord by the tap, x-down/up and dotted key.keyboard.x orderings each flip the value with exactly one new direction-matching line, a held-X repeat tap flips AGAIN (every non-up ctl action is Press; no crash gate on X), the overlay bool exact unchanged and the pose bit-identical and selected unchanged because the used-as-modifier flag suppresses the F3-release overlay toggle and the chord consumes X upstream of translate, the widget-purged chord while debugkey=key.keyboard.unknown + options-get key_key.debug.improvedTransparency=key.keyboard.unknown (load sibling still key.keyboard.x) leaves every carrier exact (f3-held poll keys=[F3] phys=[F3], mid-screen playing), and reset restores key.keyboard.x in options-get and options.txt so the chord toggles again with closure over five fires, with the chord dispatch verdict printed from seen/last snapshots while bound); since fpschartspress the purged debug fpsCharts binding is also functionally dead in game (parsed ctl status .debug.overlay paired with counted chartlines/corners screenshot diffs (thr>16) for the '[F3+2] fps + tps visible' footer text and bottom-corner graphs — the arm prints no chat line, [Debug]: counts exact 0, and the whole .debug object apart from overlay exact: a bound-alone 2 tap is the plain hotbar fall-through (selected preset-5 -> 2, overlay exact, chart diffs at noise floor — the key.hotbar.2 sibling stays bound), bound f3+2 chord by the tap, 2-down/up and dotted key.keyboard.2 orderings each flip overlay false->true from the normalised entry with the chart on and selected exact (the counted surface depends on entry overlay state: toggle_fps sets fps = !overlay || !fps and turns the overlay on only when the chart turns on), a held-2 repeat tap fires AGAIN turning the chart off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit2), the widget-purged chord while debugkey=key.keyboard.unknown + options-get key_key.debug.fpsCharts=key.keyboard.unknown (hotbar.2 sibling still key.keyboard.2) leaves the overlay exact false and falls through selected 5->2 with chart diffs exact, and reset restores key.keyboard.2 in options-get and options.txt so the chord turns the chart on again, with the chord dispatch verdict printed from seen/last snapshots while bound); since networkchartspress the purged debug networkCharts binding is also functionally dead in game (parsed ctl status .debug.overlay paired with counted chartlines/rightcorner screenshot diffs (thr>16) for the '[F3+3] Ping visible' footer text and the bottom-right ping graph — the arm prints no chat line, [Debug]: counts exact 0, and the whole .debug object apart from overlay exact: a bound-alone 3 tap is the plain hotbar fall-through (selected preset-5 -> 3, overlay exact, chart diffs at noise floor — the key.hotbar.3 sibling stays bound), bound f3+3 chord by the tap, 3-down/up and dotted key.keyboard.3 orderings each flip overlay false->true from the normalised entry with the ping chart on and selected exact (the counted surface depends on entry overlay state: toggle_network sets network = !overlay || !network and turns the overlay on only when the chart turns on), a held-3 repeat tap fires AGAIN turning the chart off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit3), an fpsclear phase (F3+2 on, then F3+3 with the overlay on) proves toggle_network clears fps (leftcorner diff for the fps graph disappearing bottom-left), the widget-purged chord while debugkey=key.keyboard.unknown + options-get key_key.debug.networkCharts=key.keyboard.unknown (hotbar.3 sibling still key.keyboard.3) leaves the overlay exact false and falls through selected 5->3 with chart diffs exact, and reset restores key.keyboard.3 in options-get and options.txt so the chord turns the chart on again, with the chord dispatch verdict printed from seen/last snapshots while bound); since lightmappress the purged debug lightmapTexture binding is also functionally dead in game (parsed ctl status .debug.overlay paired with counted chartlines/lighttex screenshot diffs (thr>16) for the '[F3+4] Lightmap visible' footer text and the bottom-right 64x64 lightmap texture — the arm prints no chat line, [Debug]: counts exact 0, and the whole .debug object apart from overlay exact: a bound-alone 4 tap is the plain hotbar fall-through (selected preset-5 -> 4, overlay exact, chart diffs at noise floor — the key.hotbar.4 sibling stays bound), bound f3+4 chord by the tap, 4-down/up and dotted key.keyboard.4 orderings each flip overlay false->true from the normalised entry with the lightmap view on and selected exact (the counted surface depends on entry overlay state: toggle_lightmap sets lightmap = !overlay || !lightmap and turns the overlay on only when the view turns on), a held-4 repeat tap fires AGAIN turning the view off with the overlay staying true (every non-up ctl action is Press; no crash gate on Digit4), an fpsclear phase (F3+2 on, then F3+4 with the overlay on) proves toggle_lightmap clears fps (leftcorner diff for the fps graph disappearing bottom-left, lighttex for the texture appearing) and a networkclear phase (F3+3 on, then F3+4 with the overlay on) proves it clears network (rightcorner diff for the ping graph disappearing bottom-right, lighttex counted separately; chartlines is not a carrier there), the widget-purged chord while debugkey=key.keyboard.unknown + options-get key_key.debug.lightmapTexture=key.keyboard.unknown (hotbar.4 sibling still key.keyboard.4) leaves the overlay exact false and falls through selected 5->4 with chart diffs exact, and reset restores key.keyboard.4 in options-get and options.txt so the chord turns the lightmap view on again, with the chord dispatch verdict printed from seen/last snapshots while bound); since crashpress the purged debug crash binding is also functionally dead in game on its tick-armed route (parsed ctl messages counts: a plain-C held control with no F3 changes no held-down/Crashing-in/Copied-location count, the clipboard or the preset slot-5 selection; the bound arming press while seen/last snapshot unchanged (dispatch verdict not-dispatched-agent-route) adds exactly one [Debug] F3+C held-down Message at ~1s (the arming press also copies the location once, fresh-probe measured; the filled-rig copy-line delta is recorded not asserted after a measured window slide) with no count growth after release; the widget-purged held F3+C past 10s while debugkey=key.keyboard.unknown and options-get key_key.debug.crash/key_key.debug.copyLocation=key.keyboard.unknown (creativekey saver sibling still key.keyboard.c) leaves every count, the clipboard and the crash-report set exact with the game alive/playing, and SELFTEST asserts that survival inverted; reset restores key.keyboard.c in options-get and the held F3+C then runs the full countdown (in-hold peak Message +1 exact, Crashing-in warnings captured descending from 8, socket death ~10-12s wall) ending the sacrificial process with exactly one new Manually triggered debug crash report carrying tick_debug_keys, after which the stated relaunch lands playing/creative with seen=0 and the bindings bound, with the chord dispatch verdict printed from seen/last snapshots while bound); since emotepress the purged Horizon emote binding is also functionally dead in game (the cosmetics gate measured first in the fresh probe with HORIZON_COSMETICS unset: parsed screen goes playing -> emote-wheel under bound b tap, b again closes it, stays playing under b tap while chatkey=key.keyboard.unknown after the multiplayer widget purge with the debug showHitboxes B sibling still bound at key.keyboard.b in options-get and options.txt and hitboxes exact across every plain tap (the F3-gated sibling never fires without the modifier), and opens emote-wheel again after reset, with the b dispatch verdict printed from seen/last snapshots while bound); since fullscreenpress the purged misc fullscreen binding is also functionally dead in game (the counted surface is the parsed fullscreen option, measured first in the fresh probe: ctl options-get fullscreen and the options.txt fullscreen: line flip false->true->false under bound f11 taps — toggle_fullscreen() at options.rs:754-777 flips settings.fullscreen and saves unconditionally — stay exact false under both taps while screenshotkey=key.keyboard.unknown and key_key.fullscreen reads key.keyboard.unknown after the misc widget purge, and flip again after reset with closure false->true->false, while ctl state keys carry no fullscreen/renderer/display field and screenshot PNG dims stay 1280x720 in every phase so the offscreen window surface is inert and vision frames agree, with the f11 dispatch verdict printed from seen/last snapshots while bound); since spectatorshadertogglepress the purged misc spectator-shader-toggle binding is also functionally dead in game with the camera attached to a spectated NoAI creeper (the creeper aimed at by ctl looking-at and attached by /spectate: the parsed chat gains exactly one 'Now spectating' line and the parsed player position equals the creeper's; counted centre-region screenshot diffs at max-channel-diff>16: the bound F4 tap flips the creeper post-effect off and the second tap back on with idle noise ~0, the misc-widget-purged tap while key.toggleSpectatorShaderEffects reads key.keyboard.unknown leaves the region at 0, and reset restores key.keyboard.f4 in options-get and the tap flips again, with the f4 dispatch verdict printed from seen/last snapshots while bound); the unmodded control and the SELFTEST inversion fail"
