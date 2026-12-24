@@ -217,10 +217,12 @@ impl Category {
             "key.inventory" | "key.swapOffhand" | "key.swap_offhand" | "key.drop" => {
                 Self::Inventory
             }
+            "key.repeatRecipeOrTrade" => Self::Inventory,
             "key.chat"
             | "key.playerlist"
             | "key.command"
             | "key.friends"
+            | "key.otherPlayers"
             | "key.socialInteractions"
             | "key.emote" => Self::Multiplayer,
             "key.saveToolbarActivator" | "key.loadToolbarActivator" => Self::Creative,
@@ -1030,11 +1032,65 @@ mod real_unbind_tests {
 
     #[test]
     fn vanilla_binding_ids_cover_the_mappings_table() {
-        assert_eq!(VANILLA_BINDING_IDS.len(), 62);
+        assert_eq!(VANILLA_BINDING_IDS.len(), 63);
         assert!(is_vanilla_binding("", "key.attack"));
         assert!(is_vanilla_binding("", "key.pickItem"));
+        assert!(is_vanilla_binding("", "key.otherPlayers"));
+        assert!(is_vanilla_binding("", "key.repeatRecipeOrTrade"));
         assert!(!is_vanilla_binding("", "key.emote"));
         assert!(!is_vanilla_binding("demo", "sort"));
+    }
+
+    #[test]
+    fn the_ee172b7_renamed_and_new_vanilla_ids_classify_and_purge() {
+        // pin ee172b7 MAPPINGS: key.socialInteractions was renamed to
+        // key.otherPlayers (multiplayer) and key.repeatRecipeOrTrade was added
+        // (inventory). The old spelling stays accepted as a compatibility
+        // alias for the classifier, while the vanilla table carries the pin's
+        // exact 63 ids.
+        assert_eq!(Category::of("key.otherPlayers"), Category::Multiplayer);
+        assert_eq!(
+            binding_category("", "key.otherPlayers"),
+            Category::Multiplayer
+        );
+        assert_eq!(
+            Category::of("key.socialInteractions"),
+            Category::Multiplayer
+        );
+        assert_eq!(Category::of("key.repeatRecipeOrTrade"), Category::Inventory);
+        assert_eq!(
+            binding_category("", "key.repeatRecipeOrTrade"),
+            Category::Inventory
+        );
+        let mut mp = Purge::new();
+        mp.apply(Action::PurgeCategory, Category::Multiplayer);
+        let bindings = vec![
+            binding("", "key.otherPlayers", "key.keyboard.p", "key.keyboard.p"),
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+        ];
+        assert_eq!(
+            mp.unbind_plan(&bindings),
+            vec![unbind("", "key.otherPlayers")]
+        );
+        let mut inv = Purge::new();
+        inv.apply(Action::PurgeCategory, Category::Inventory);
+        let bindings = vec![
+            binding(
+                "",
+                "key.repeatRecipeOrTrade",
+                "key.keyboard.r",
+                "key.keyboard.r",
+            ),
+            binding("", "key.attack", "key.mouse.left", "key.mouse.left"),
+        ];
+        assert_eq!(
+            inv.unbind_plan(&bindings),
+            vec![unbind("", "key.repeatRecipeOrTrade")]
+        );
+        let mut nv = Purge::new();
+        nv.apply(Action::PurgeNonVanilla, Category::Misc);
+        assert!(!nv.blocks("key.otherPlayers"));
+        assert!(!nv.blocks("key.repeatRecipeOrTrade"));
     }
 
     #[test]
@@ -1092,12 +1148,13 @@ mod real_unbind_tests {
 /// check special-cases it, and Controls displays it as "None".
 pub const UNBOUND_KEY: &str = "key.keyboard.unknown";
 
-/// The 62 vanilla mapping ids in the pin's `MAPPINGS` table
-/// (`horizon-client-input/src/keybinds.rs:9-76` at `11cd443`), in table
+/// The 63 vanilla mapping ids in the pin's `MAPPINGS` table
+/// (`horizon-client-input/src/keybinds.rs:9-77` at `ee172b7`; key.socialInteractions
+/// was renamed key.otherPlayers and key.repeatRecipeOrTrade was added), in table
 /// order. A binding is vanilla exactly when its owner is empty and its id
 /// is in this list; Horizon built-ins (`key.emote`, `key.fullbright`, the
 /// sort/editor keys) and mod-owned bindings are not.
-pub const VANILLA_BINDING_IDS: [&str; 62] = [
+pub const VANILLA_BINDING_IDS: [&str; 63] = [
     "key.attack",
     "key.use",
     "key.forward",
@@ -1114,7 +1171,7 @@ pub const VANILLA_BINDING_IDS: [&str; 62] = [
     "key.pickItem",
     "key.command",
     "key.friends",
-    "key.socialInteractions",
+    "key.otherPlayers",
     "key.toggleGui",
     "key.toggleSpectatorShaderEffects",
     "key.screenshot",
@@ -1124,6 +1181,7 @@ pub const VANILLA_BINDING_IDS: [&str; 62] = [
     "key.spectatorOutlines",
     "key.spectatorHotbar",
     "key.swapOffhand",
+    "key.repeatRecipeOrTrade",
     "key.saveToolbarActivator",
     "key.loadToolbarActivator",
     "key.advancements",

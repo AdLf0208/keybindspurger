@@ -1,4 +1,46 @@
-# keybindspurger 0.1.8 — validation
+# keybindspurger 0.1.9 — validation
+
+Pin-move slice (0.1.9) at Horizon
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, api 0.2). The
+re-cut (manifest pin + version 0.1.9) was already applied when this
+spawn resumed; this spawn re-ran the gate, finished the harness at the
+new pin and deployed the rebuilt package. The 0.1.8 record below stays
+as history.
+
+- **Gate:** `licence-gate.py` exit 0; `dispatch-gate.py` exit 6 (ours on
+  main -> Update of the existing entry, never an Add); registry main
+  `3f6ad911` newest `[[versions]]` 0.1.8; no open `submit/keybindspurger-*`
+  PR; next version 0.1.9. Jar census unchanged (27 entries, 60,837 B,
+  MIT).
+- **Agent-route re-verification at 7ec3f5b:** `fullbright_key_press`
+  (`options.rs:907`) and `smooth_camera_action` (`play_input.rs:167`)
+  are called only from the window route (`game.rs:10824/11263`,
+  `game.rs:10818/11253`) plus the pad for smoothCamera
+  (`pad/mod.rs:782`); `control.rs` carries 0 of both, 0
+  `key_press_canceled`/`key_mapping_pre`/`mapped_key_down`; the only
+  production `key_press_canceled` caller is `game.rs:11233`. The three
+  verdicts are re-confirmed. `key.spectatorOutlines` gained its first
+  production consumer (`glowing.rs:54-59` via `mapped_key_down`), so
+  `blocked(no-spectator-outlines-consumer)` is closed; the press leg is
+  surface-limited to a second player entity the single-client harness
+  lacks (`blocked(no-second-player-entity)`). The mapping table is
+  unchanged (62 names both sides).
+- **Package:** hosted run 50267417497 on `ubuntu-24.04`; 56 unit tests,
+  clippy/fmt exit 0, package built twice byte-identical,
+  `cargo horizon-mod check` exit 0, `fits --build 7ec3f5b` exit 0.
+  Delivered `keybindspurger.hmod` 28,301 B sha256
+  `128857a52c05e306ac7fb6d15c2a4086a5c0a0f8b3eaab31661e3a933b686807`.
+  Known packaging gap: the hosted prepare subset does not copy the
+  port-root `icon.png`, so this hosted package has no icon.
+- **In game:** default leg `PASS` + `EXIT:0`; inverted leg
+  `FAIL: SELFTEST: purge-all correctly unbound key.attack … (selftest, must fail)`
+  + `EXIT:1`.
+- **Gates:** `check-slice.py --strict`, `check-e2e-logs.py --strict`,
+  `check-skills.py --notes --strict`, `--vision`, `--ci`,
+  `verify-sdk-package.py` all exit 0.
+
+## 0.1.8 record (history)
 
 Movement/inventory/misc in-game purge-leg slice (0.1.8) on top of the
 0.1.7 creative/spectator/debug slice: the parsed status now also
@@ -16,6 +58,7 @@ Mod-owned declared categories stay
 `blocked(no-stable-mod-category-id)` with the `Misc` fallback. Nothing
 was published by this slice; the orchestrator appends 0.1.8 to PR
 #1914.
+
 
 ## Pin
 
@@ -117,3 +160,68 @@ no sudo). Logs in `catpurges2-slice-0.1.8/`:
 - `python3 ports/tools/check-e2e-logs.py keybindspurger --strict` — exit 0.
 - `python3 ports/tools/check-skills.py --notes ports/keybindspurger --strict`
   — PASS (via `verify-sdk-package.py` and directly).
+
+Top-up (spectatoroutlinepress, same 0.1.9 package, hosted run
+50305831019): the guest-client rig (second headless client on `GSOCK` +
+`ctl lan open` + `gctl connect`) closed
+`blocked(no-second-player-entity)`: with `key.spectatorOutlines`
+rebound to `r` and the host in spectator, the counted centre region
+flipped 2259 px around the guest behind a wall while `r` was held
+(idle-vs-idle noise 0), and 0 after the spectator widget purge (noise
+0, the three purged frames byte-identical); the reset readback restored
+the pin default `key.keyboard.unknown`. Default leg `PASS`/`EXIT:0`,
+inverted SELFTEST `FAIL`/`EXIT:1`. Package unchanged: 28,301 B sha256
+`128857a52c05e306ac7fb6d15c2a4086a5c0a0f8b3eaab31661e3a933b686807`
+(two hosted builds byte-identical).
+
+Top-up (spectatorshadertogglepress, same 0.1.9 package, hosted run
+50465854373 on `ubuntu-24.04`): the §71 F4 row is closed. With the camera
+attached to a spectated NoAI creeper (`/spectate`; aim asserted by
+`ctl looking-at` naming the creeper; parsed chat gains exactly one
+`Now spectating` line and the parsed player position equals the creeper's,
+distance 0.000), a bound F4 tap toggles the creeper post-effect off and back
+on (counted centre-region diffs 277437/277437, idle noise 452,
+first-vs-last 593), the misc widget purge unbinds F4 (`key.keyboard.unknown`)
+and the same tap leaves the region at 0, and reset restores `key.keyboard.f4`
+with the tap flipping again (283260). Default leg `PASS`/`EXIT:0`, inverted
+SELFTEST `FAIL`/`EXIT:1`. Package unchanged: 28,301 B sha256
+`128857a52c05e306ac7fb6d15c2a4086a5c0a0f8b3eaab31661e3a933b686807`
+(two hosted builds byte-identical). Full record: `notes.md` §78.
+
+Top-up (selftest-family selection, same 0.1.9 package, hosted runs
+50473400090 red -> 50482816500 green -> 50486384691 family proof on
+`ubuntu-24.04`): `tools/e2e.sh` now gates all 68 inversion blocks by family
+(`selftest_family <name>`), and the workflow's existing `selftest_name`
+input (passed as `SELFTEST`) selects which family's inversion runs instead of
+always the first one. The selector's unit check is `tools/e2e.sh
+--selftest-check` (exact-value matrix + the 68-family gate registry, F4
+pinned to `spectatorshadertogglepress`), run at the start of every e2e; no
+Rust unit test was added because the .hmod packs `src/` verbatim and a
+test-only edit would change the delivered package. Red: the self-check failed
+with `68 families declared but 0 inversion gates found`. Green: ladder 56
+tests, clippy 0 warnings, fmt clean, package twice byte-identical, check/fits
+exit 0, default leg `PASS`/`EXIT:0`, generic SELFTEST `FAIL`/`EXIT:1`. Family
+run with `-f selftest_name=spectatorshadertogglepress`: the F4 inversion
+ended `FAIL: SELFTEST: the purged F4 tap wrongly flipped the shader (diff=0)
+(selftest: must fail)` + `EXIT:1` (the workflow's family marker is the colon
+form). The carried F4 reset-noise flake (40,032 px from fading chat) was
+fixed with a measured chat-fade wait (reset noise 14 afterwards). Package
+unchanged: 28,301 B sha256
+`128857a52c05e306ac7fb6d15c2a4086a5c0a0f8b3eaab31661e3a933b686807`. Full
+record: `notes.md` §79.
+
+Top-up (per-family SELFTEST for crashpress + spectatoroutlinepress, same
+0.1.9 package, hosted GitHub runs 50496950448 and 50534335817 on
+`ubuntu-24.04`, head b763e51): the §79 family selector is now proven by name
+on two more families. `-f selftest_name=crashpress`: the crashpress leg ran
+its countdown/purged-survival shape and ended `FAIL: SELFTEST: crash
+correctly did NOT fire under the purge (msg 1->1 warn 3->3 copy 2->2
+reports 0->0 screen=playing) (selftest: must fail)` + `EXIT:1`.
+`-f selftest_name=spectatoroutlinepress`: the guest rig ran (guest joined,
+bound outline diff 2255, purged diff 0) and ended `FAIL: SELFTEST: the guest
+outline wrongly survived the spectator purge (diff=0) (selftest: must
+fail)` + `EXIT:1`. Both default legs `PASS`/`EXIT:0`; ladder 56 tests,
+clippy 0 warnings, fmt clean, package twice byte-identical, check/fits
+exit 0. Package unchanged: 28,301 B sha256
+`128857a52c05e306ac7fb6d15c2a4086a5c0a0f8b3eaab31661e3a933b686807`.
+Full record: `notes.md` §80.
